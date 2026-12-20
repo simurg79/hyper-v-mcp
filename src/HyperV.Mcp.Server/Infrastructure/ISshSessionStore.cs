@@ -44,6 +44,10 @@ public interface ISshExecClient : IDisposable
     /// </summary>
     Task<SshCommandResult> ExecuteAsync(string commandText, CancellationToken ct = default);
 
+    // Readiness cannot use ExecuteAsync: it loses whether the guest supplied an exit status.
+    Task<ReadinessCommandResult> ExecuteReadinessCommandAsync(string commandText, CancellationToken ct = default)
+        => throw new NotSupportedException("This SSH client cannot preserve readiness exit status.");
+
     /// <summary>
     /// Writes <paramref name="localSourcePath"/> to <paramref name="guestDestinationPath"/> over
     /// SFTP, closing the remote handle before returning so a size read-back taken immediately
@@ -73,3 +77,5 @@ public interface ISshExecClient : IDisposable
 /// <param name="Stderr">Captured standard error.</param>
 /// <param name="ExitStatus">Remote process exit status (0 == success).</param>
 public sealed record SshCommandResult(string Stdout, string Stderr, int ExitStatus);
+
+public sealed record ReadinessCommandResult(string Stdout, string Stderr, int? ExitStatus);

@@ -1425,7 +1425,7 @@ $vm | {VmInfoProjection} | ConvertTo-Json
     /// When force=false, uses Stop-VM -Force (graceful shutdown, no confirmation prompt).
     /// </remarks>
     public async Task<VmInfo> StopVmAsync(string hostId, string vmId, bool force = false,
-        CancellationToken ct = default)
+        int timeoutSeconds = 120, CancellationToken ct = default)
     {
         var hostProfile = ResolveLocalHost(hostId);
 
@@ -1445,7 +1445,12 @@ $vm | {VmInfoProjection} | ConvertTo-Json
 
         _logger.LogInformation("Stopping VM '{VmId}' on host '{HostId}' (force={Force})", safeVmId, hostId, force);
 
-        var result = await RunSingleVmActionAsync(safeVmId, actionBlock, timeoutSeconds: 120, ct: ct);
+        var result = await RunSingleVmActionAsync(safeVmId, actionBlock, timeoutSeconds: timeoutSeconds, ct: ct);
+        if (result.TimedOut)
+        {
+            throw new InvalidOperationException(
+                $"vm_stop did not complete within {timeoutSeconds} s; the VM may still be shutting down");
+        }
         HandleError(result, hostProfile.HostId, safeVmId);
 
         return ParseSingleVmInfo(result.Stdout, hostProfile.HostId);
@@ -2074,6 +2079,8 @@ if ($images.Count -eq 0) {{
         };
     }
 
+    private const int ReadinessKvpProbeTimeoutSeconds = 10;
+
     public Task<VmInfo> WaitForReadyAsync(string hostId, string vmId, int timeoutSeconds = 300,
         CancellationToken ct = default) =>
         WaitForReadyAsync(hostId, vmId, new ReadinessBudget(timeoutSeconds, _readinessClock), ct: ct);
@@ -2102,11 +2109,14 @@ if ($hb -eq 'OK') {{ Write-Output 'HVMCP_HEARTBEAT_OK' }}
             while (true)
             {
                 budget.Check("retry", safeVmId, ct);
+                // Preserve pending identity on retry-delay expiry, but not across fresh status or heartbeat checks.
+                budget.UnmetStep = null;
                 budget.Check("status", safeVmId, ct);
                 var vmInfo = await GetVmStatusAsync(hostId, safeVmId, ct).ConfigureAwait(false);
                 budget.Record("status-completed");
                 ct.ThrowIfCancellationRequested();
-                budget.LastObservation = $"VM state is '{vmInfo.State}'; guest login is unconfirmed. " + lastAccessObservation;
+                budget.LastObservation = ReadinessBudget.JoinObservations(
+                    $"VM state is '{vmInfo.State}'; guest login is unconfirmed.", lastAccessObservation);
 
                 if (string.Equals(vmInfo.State, "Running", StringComparison.OrdinalIgnoreCase))
                 {
@@ -2117,31 +2127,42 @@ if ($hb -eq 'OK') {{ Write-Output 'HVMCP_HEARTBEAT_OK' }}
                     HandleError(heartbeat, hostProfile.HostId, safeVmId);
                     if (TokenMatcher.ContainsToken(heartbeat.Stdout, "HVMCP_HEARTBEAT_OK"))
                     {
-                        budget.LastObservation =
-                            "Running with heartbeat OK; heartbeat does not establish guest-login readiness. " + lastAccessObservation;
+                        budget.LastObservation = ReadinessBudget.JoinObservations(
+                            "Running with heartbeat OK; heartbeat does not establish guest-login readiness.", lastAccessObservation);
                         var route = await ResolveReadinessRouteAsync(hostProfile, safeVmId, budget, ct).ConfigureAwait(false);
-                        var verdict = route.GuestOs == GuestOsKind.Linux
-                            ? await _readinessAuthenticator.ConfirmLinuxAsync(safeVmId, route.SshHost!, route.SshPort,
-                                resolvedUsername, resolvedPassword, budget, ct).ConfigureAwait(false)
-                            : await _readinessAuthenticator.ConfirmWindowsAsync(safeVmId, vmInfo.Name,
-                                resolvedUsername, resolvedPassword, budget, ct).ConfigureAwait(false);
-                        ct.ThrowIfCancellationRequested();
-                        if (verdict.Kind == ReadinessVerdictKind.Ready)
-                            return vmInfo;
+                        if (route is null)
+                        {
+                            budget.LastObservation = "No transport was selected.";
+                        }
+                        else
+                        {
+                            var verdict = route.GuestOs == GuestOsKind.Linux
+                                ? await _readinessAuthenticator.ConfirmLinuxAsync(safeVmId, route.SshHost!, route.SshPort,
+                                    resolvedUsername, resolvedPassword, budget, ct).ConfigureAwait(false)
+                                : await _readinessAuthenticator.ConfirmWindowsAsync(safeVmId, vmInfo.Name,
+                                    resolvedUsername, resolvedPassword, budget, ct).ConfigureAwait(false);
+                            ct.ThrowIfCancellationRequested();
+                            if (verdict.Kind == ReadinessVerdictKind.Ready)
+                                return vmInfo;
 
-                        budget.LastObservation = verdict.CredentialRejected
-                            ? $"Credential rejection observed for username '{safeUsername}'. Verify credentials for the image, " +
-                                "or wait and retry after a recent start; neither cause has been established."
-                            : verdict.Observation;
-                        lastAccessObservation = budget.LastObservation;
-                        if (verdict.Kind == ReadinessVerdictKind.Terminal)
-                            throw budget.Failure(safeVmId,
-                                budget.Remaining <= TimeSpan.Zero ? "wait budget exhausted" : "observation failed");
+                            budget.LastObservation = verdict.CredentialRejected
+                                ? $"Credential rejection observed for username '{safeUsername}'. Verify credentials for the image, " +
+                                    "or wait and retry after a recent start; neither cause has been established."
+                                : verdict.Observation;
+                            lastAccessObservation = budget.LastObservation;
+                            if (verdict.Kind == ReadinessVerdictKind.Terminal)
+                            {
+                                if (verdict.Fault is not null)
+                                    budget.LastObservation = DescribeObservationFault(safeVmId, verdict.Fault, resolvedPassword);
+                                throw budget.Failure(safeVmId,
+                                    budget.Remaining <= TimeSpan.Zero ? "wait budget exhausted" : "observation failed");
+                            }
+                        }
                     }
                     else
                     {
-                        budget.LastObservation =
-                            "VM is Running but heartbeat is not OK; guest login is unconfirmed. " + lastAccessObservation;
+                        budget.LastObservation = ReadinessBudget.JoinObservations(
+                            "VM is Running but heartbeat is not OK; guest login is unconfirmed.", lastAccessObservation);
                     }
                 }
 
@@ -2156,19 +2177,31 @@ if ($hb -eq 'OK') {{ Write-Output 'HVMCP_HEARTBEAT_OK' }}
             and not VmNotFoundException and not HostNotFoundException and not GuestRoutingUnavailableException
             and not SshSessionOpenException and not NotSupportedException and not ConcurrencyLimitException)
         {
-            budget.LastObservation = "Observation failed; the cause is unknown. Check host and guest access configuration.";
+            budget.LastObservation = DescribeObservationFault(safeVmId, failure, resolvedPassword);
             throw budget.Failure(safeVmId, budget.Remaining <= TimeSpan.Zero ? "wait budget exhausted" : "observation failed");
         }
     }
 
-    private async Task<GuestRoutingHint> ResolveReadinessRouteAsync(
+    // Never log the exception object: its message and stack are unredacted (WR-D34).
+    private string DescribeObservationFault(string vmId, Exception fault, string? password)
+    {
+        var faultText = ReadinessFaultText.Describe(fault, password ?? string.Empty);
+        _logger.LogWarning("vm_wait_ready observation failed for VM {VmId}: {FaultText}", vmId, faultText);
+        return $"Observation failed: {faultText}. Check host and guest access configuration; the cause is not established.";
+    }
+
+    private async Task<GuestRoutingHint?> ResolveReadinessRouteAsync(
         HostProfile profile, string vmId, ReadinessBudget budget, CancellationToken ct)
     {
+        budget.UnmetStep = _guestRoutingHintStore.TryGet(profile.HostId, vmId, out var hint)
+            ? null : ReadinessBudget.GuestOsDeterminationStep;
+        if (hint is not null)
+            budget.LastOsDetectionObservation = null;
         budget.Check("classification", vmId, ct);
-        if (!_guestRoutingHintStore.TryGet(profile.HostId, vmId, out var hint))
+        if (hint is null)
         {
             budget.Check("kvp", vmId, ct);
-            hint = await _readinessOsProbe.ProbeAsync(profile.HostId, vmId, ct).ConfigureAwait(false);
+            hint = await ProbeReadinessOsAsync(profile.HostId, vmId, budget, ct).ConfigureAwait(false);
             budget.Record("kvp-completed");
             if (hint is null)
             {
@@ -2190,19 +2223,21 @@ if ($hb -eq 'OK') {{ Write-Output 'HVMCP_HEARTBEAT_OK' }}
                     await budget.DelayAsync(TimeSpan.FromMilliseconds(250), "classification-settle", vmId, ct)
                         .ConfigureAwait(false);
                     budget.Check("kvp-retry", vmId, ct);
-                    hint = await _readinessOsProbe.ProbeAsync(profile.HostId, vmId, ct).ConfigureAwait(false);
+                    hint = await ProbeReadinessOsAsync(profile.HostId, vmId, budget, ct).ConfigureAwait(false);
                     budget.Record("kvp-retry-completed");
                 }
             }
             if (hint is not null)
+            {
+                budget.UnmetStep = null;
+                budget.LastOsDetectionObservation = null;
                 _guestRoutingHintStore.Record(profile.HostId, vmId, hint);
+            }
         }
 
         budget.Check("routing", vmId, ct);
         if (hint is null)
-            throw new GuestRoutingUnavailableException(vmId,
-                $"The guest OS of VM '{vmId}' was not determined, so no transport was selected. " +
-                "The command can succeed once that guest's operating system becomes determinable.");
+            return null;
 
         if (hint.GuestOs == GuestOsKind.Linux && hint.HasUsableSshEndpoint)
             return hint;
@@ -2219,6 +2254,28 @@ if ($hb -eq 'OK') {{ Write-Output 'HVMCP_HEARTBEAT_OK' }}
                 $"Failed to open an SSH session to the Linux guest '{vmId}': no reachable SSH endpoint is configured.");
         }
         return hint;
+    }
+
+    private async Task<GuestRoutingHint?> ProbeReadinessOsAsync(
+        string hostId, string vmId, ReadinessBudget budget, CancellationToken ct)
+    {
+        var outcome = await _readinessOsProbe.ProbeOutcomeAsync(
+            hostId, vmId, ReadinessKvpProbeTimeoutSeconds, ct).ConfigureAwait(false);
+        budget.LastOsDetectionObservation = outcome.Kind switch
+        {
+            GuestOsProbeOutcomeKind.Determined => null,
+            GuestOsProbeOutcomeKind.Pending =>
+                "Guest OS identity pending: the KVP query succeeded but returned no OS identity fields.",
+            GuestOsProbeOutcomeKind.Inconclusive =>
+                "Guest OS identity inconclusive: returned OS identity fields did not establish the OS.",
+            _ => ReadinessBudget.JoinObservations(
+                (outcome.TimedOut ? $"OS detection failed: timed out after {ReadinessKvpProbeTimeoutSeconds}s"
+                    : "OS detection failed: query failed") +
+                    (outcome.ExitCode is { } exitCode ? $"; exit code {exitCode};" : ";"),
+                string.IsNullOrWhiteSpace(outcome.Reason) ? "reason unavailable." : $"reason: {outcome.Reason}.",
+                "Check host Hyper-V/CIM access, then retry."),
+        };
+        return outcome.Kind == GuestOsProbeOutcomeKind.Determined ? outcome.Hint : null;
     }
 
     /// <inheritdoc />
@@ -3112,37 +3169,10 @@ if (-not $bootstrapSuccess -and $bootstrapError) {{
         // to allow for VM creation + installation + bootstrap + cleanup.
         var psTimeoutSeconds = (timeoutMinutes + 10) * 60;
 
-        // A crash can leave the executor's temporary script containing plaintext credentials (admin password/product key).
-        // Track files before/after to provide secondary cleanup beyond the executor's finally block.
-        var tempDir = Path.GetTempPath();
-        var preExistingTempFiles = new HashSet<string>(
-            Directory.GetFiles(tempDir, "hvmcp-*.ps1"), StringComparer.OrdinalIgnoreCase);
-
-        PowerShellResult result;
-        try
-        {
-            // OS-install scripts use a variable-backed credential pattern and embed
-            // plaintext admin passwords in unattended XML; the v1 script-dump masker cannot
-            // redact those, so dumping is disabled for this code path.
-            result = await _psExecutor.ExecuteAsync(script, timeoutSeconds: psTimeoutSeconds, ct: ct, allowDump: false);
-        }
-        finally
-        {
-            // Secondary cleanup: delete any hvmcp-*.ps1 temp files created during this execution
-            // that were not cleaned up by PowerShellExecutor (e.g., due to process crash).
-            try
-            {
-                foreach (var tempFile in Directory.GetFiles(tempDir, "hvmcp-*.ps1"))
-                {
-                    if (!preExistingTempFiles.Contains(tempFile))
-                    {
-                        try { File.Delete(tempFile); }
-                        catch { /* best-effort secondary cleanup */ }
-                    }
-                }
-            }
-            catch { /* best-effort — don't mask the original exception */ }
-        }
+        // OS-install scripts use a variable-backed credential pattern and embed
+        // plaintext admin passwords in unattended XML; the v1 script-dump masker cannot
+        // redact those, so dumping is disabled for this code path.
+        var result = await _psExecutor.ExecuteAsync(script, timeoutSeconds: psTimeoutSeconds, ct: ct, allowDump: false);
 
         if (!string.IsNullOrWhiteSpace(result.Stdout))
         {
@@ -3307,9 +3337,7 @@ if (-not $bootstrapSuccess -and $bootstrapError) {{
         // Only existing-VM lookups may map them to VmNotFoundException.
         if (!isCreateOperation && ContainsAny(errorText, "not found", "does not exist", "could not find", "unable to find a virtual machine"))
         {
-            // Prefer vmId when known; otherwise fall back to vmName so the error
-            // envelope references a meaningful identifier instead of "unknown"
-            // (e.g., GetPrimaryVhdxPathAsync resolves by name and has no vmId).
+            // Keep a meaningful identifier in errors when only the requested name is known.
             throw new VmNotFoundException(hostId, vmId ?? vmName ?? "unknown");
         }
 
@@ -3554,44 +3582,37 @@ if (-not (Get-ItemProperty -LiteralPath '{escapedBaseVhdx}' -Name IsReadOnly).Is
         };
     }
 
-    /// <inheritdoc /> <remarks> Returns the host-side absolute path to the VM's primary VHDX via
-    /// <c>Get-VMHardDiskDrive | Select-Object -First 1</c>. Used by <c>vm_create_base_image</c> to locate the disk to
-    /// copy. </remarks>
-    public async Task<string> GetPrimaryVhdxPathAsync(string hostId, string vmName,
+    /// <inheritdoc />
+    public async Task<string> GetPrimaryVhdxPathAsync(string hostId, string vmId,
         CancellationToken ct = default)
     {
         var hostProfile = ResolveLocalHost(hostId);
-        if (string.IsNullOrWhiteSpace(vmName))
-        {
-            throw new ArgumentException("VM name cannot be empty.", nameof(vmName));
-        }
-
-        var escapedName = EscapePowerShellString(vmName);
+        var safeVmId = InputValidation.ValidateVmId(vmId);
 
         var script = $@"
 $ErrorActionPreference = 'Stop'
 Import-Module Hyper-V -ErrorAction Stop
 
 # WMI workaround : -ComputerName localhost avoids null-name WMI bug
-$vm = Get-VM -Name '{escapedName}' -ComputerName localhost -ErrorAction SilentlyContinue
-if (-not $vm) {{ throw ""VM not found: {escapedName}"" }}
+$vm = Get-VM -Id '{safeVmId}' -ComputerName localhost -ErrorAction SilentlyContinue
+if (-not $vm) {{ throw ""VM not found: {safeVmId}"" }}
 
 $hdd = Get-VMHardDiskDrive -VM $vm -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $hdd -or -not $hdd.Path) {{ throw ""VM '{escapedName}' has no attached VHDX."" }}
+if (-not $hdd -or -not $hdd.Path) {{ throw ""VM '{safeVmId}' has no attached VHDX."" }}
 
 [PSCustomObject]@{{ Path = $hdd.Path }} | ConvertTo-Json -Compress
 ";
 
-        _logger.LogDebug("Resolving primary VHDX path for VM '{VmName}' on host '{HostId}'", vmName, hostId);
+        _logger.LogDebug("Resolving primary VHDX path for VM '{VmId}' on host '{HostId}'", vmId, hostId);
 
         var result = await _psExecutor.ExecuteAsync(script, timeoutSeconds: 30, ct: ct);
-        HandleError(result, hostProfile.HostId, vmId: null, vmName: vmName);
+        HandleError(result, hostProfile.HostId, vmId: vmId);
 
         var stdout = (result.Stdout ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(stdout))
         {
             throw new InvalidOperationException(
-                $"PowerShell returned empty output when resolving primary VHDX path for VM '{vmName}'.");
+                $"PowerShell returned empty output when resolving primary VHDX path for VM '{vmId}'.");
         }
 
         using var doc = JsonDocument.Parse(stdout);
@@ -3605,6 +3626,6 @@ if (-not $hdd -or -not $hdd.Path) {{ throw ""VM '{escapedName}' has no attached 
         }
 
         throw new InvalidOperationException(
-            $"Unable to parse primary VHDX path from PowerShell output for VM '{vmName}'.");
+            $"Unable to parse primary VHDX path from PowerShell output for VM '{vmId}'.");
     }
 }

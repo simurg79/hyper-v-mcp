@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json;
 using ModelContextProtocol.Server;
 using HyperV.Mcp.Server.Infrastructure;
 
@@ -95,12 +96,16 @@ public static class VmTools
             ("hostId", hostId));
     }
 
-    [McpServerTool(Name = "vm_stop"), Description("Stop a VM (graceful or force)")]
+    [McpServerTool(Name = "vm_stop"), Description(
+        "Stop a VM (graceful or force). Optional timeoutSeconds (1–3600, default 120) bounds the stop; " +
+        "invalid values return INVALID_PARAMETER.")]
     public static async Task<string> VmStop(
         IToolDispatcher dispatcher,
         string vmId,
         string? hostId = null,
         bool force = false,
+        // JsonElement avoids SDK int-binding non-envelope errors for 600.0, 6e2 and "600" (VMM-D14 fallback).
+        JsonElement? timeoutSeconds = null,
         CancellationToken ct = default)
     {
         return await dispatcher.DispatchAsync(
@@ -108,7 +113,8 @@ public static class VmTools
             ct,
             ("vmId", vmId),
             ("hostId", hostId),
-            ("force", force));
+            ("force", force),
+            ("timeoutSeconds", timeoutSeconds));
     }
 
     [McpServerTool(Name = "vm_os_install"), Description("Install an OS from an ISO — fully automated, single call. Supported targets: Windows (ISO with sources\\install.wim) and Ubuntu Server 24.04 (ISO with a casper/ live-installer layout). Any other ISO is rejected with OS_NOT_SUPPORTED. For Ubuntu, pass the initial login user via guestUsername (default 'ubuntu') and its password via adminPassword; the server creates a Generation 2 / Secure-Boot-off VM and drives cloud-init autoinstall. Set skipPreflight=true to bypass the per-target CPU/RAM/disk floors (Windows-11 or Ubuntu-Server).")]
@@ -272,7 +278,7 @@ public static class VmTools
     }
 
 
-    [McpServerTool(Name = "vm_run_command"), Description("Execute single command on guest VM")]
+    [McpServerTool(Name = "vm_run_command"), Description(Models.ToolCatalog.RunCommandDescription)]
     public static async Task<string> VmRunCommand(
         IToolDispatcher dispatcher,
         string vmId,
@@ -296,7 +302,7 @@ public static class VmTools
             ("password", password));
     }
 
-    [McpServerTool(Name = "vm_run_script"), Description("Execute multi-line script on guest VM")]
+    [McpServerTool(Name = "vm_run_script"), Description(Models.ToolCatalog.RunScriptDescription)]
     public static async Task<string> VmRunScript(
         IToolDispatcher dispatcher,
         string vmId,

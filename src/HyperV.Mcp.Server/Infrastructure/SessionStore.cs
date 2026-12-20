@@ -358,7 +358,8 @@ Write-Information ""[RC11.5:T+$($__rc115Sw.ElapsedMilliseconds)ms] PRE-IMPORT-MO
 Import-Module Hyper-V -Force -ErrorAction Stop
 Write-Information ""[RC11.5:T+$($__rc115Sw.ElapsedMilliseconds)ms] POST-IMPORT-MODULE"" -InformationAction Continue
 
-if (-not (Get-Variable -Scope Global -Name '__HvMcpSessions' -ErrorAction SilentlyContinue)) {
+# A suppressed Get-Variable miss still sets HadErrors, making a successful session open fail.
+if ($null -eq $global:__HvMcpSessions) {
     $global:__HvMcpSessions = @{}
 }
 

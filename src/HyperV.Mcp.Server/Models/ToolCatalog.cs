@@ -3,6 +3,17 @@ namespace HyperV.Mcp.Server.Models;
 /// <summary>Authoritative tool-registration catalog; tests require every entry to be discoverable.</summary>
 public static class ToolCatalog
 {
+    private const string GuestIdentityGuidance =
+        " After a restart or checkpoint restore, while no known classification or affirmative guest OS evidence is available, " +
+        "routing refuses with SESSION_FAILED: no transport was selected and the command did not run. " +
+        "Retry after further guest startup progress, or call vm_wait_ready with credentials and a wait budget. " +
+        "First identity evidence was observed at +3208 ms and +6356 ms after restart in two trials on one host. " +
+        "These are observations, not bounds or guarantees; the window can be longer and neither fixed delay guarantees recovery. " +
+        "Determination allows routing, not guaranteed authentication or command success.";
+
+    public const string RunCommandDescription = "Execute single command on guest VM." + GuestIdentityGuidance;
+    public const string RunScriptDescription = "Execute multi-line script on guest VM." + GuestIdentityGuidance;
+
     public const string WaitReadyDescription =
         "Wait for guest-login readiness on supported Windows or Linux guests: freshly authenticate this call's " +
         "resolved identity and positively complete a read-only guest operation. Running state and heartbeat alone " +
@@ -19,6 +30,12 @@ public static class ToolCatalog
         "On rejection, verify credentials for the image or wait and retry after further boot progress; the cause is ambiguous. " +
         "On observation failure, correct an identified access problem before retrying. Specific host, VM, guest-routing " +
         "and concurrency refusals retain their meaning; an undetermined guest is never assumed to support a transport. " +
+        "Unknown guest OS identity, including after restart or checkpoint restore, remains pending within that same budget; " +
+        "no transport, authentication or guest operation is attempted until identity is known. At expiry, " +
+        "READINESS_NOT_REACHED names the condition actually blocking progress, elapsed seconds and requested/effective budgets. " +
+        "It names guest OS determination when identity discovery is blocking progress, including the wait before retrying it. " +
+        "If heartbeat or VM state is blocking progress instead, it names that condition even if guest OS identity remains unknown. " +
+        "For pending identity, retry after further guest startup progress. Identity discovery alone is not readiness. " +
         "Success retains the VM-information shape and confirms access only at that point in this call: no guarantee " +
         "for another account, desktop login, application or installation readiness, network availability, privileged " +
         "commands or the next guest operation. No session is returned or reserved. The wait changes no VM configuration, " +
@@ -52,7 +69,9 @@ public static class ToolCatalog
             "VM preserved and named if readiness is never confirmed.",
             ToolCategory.Lifecycle, ToolPriority.P0),
         new("vm_start", "Start a stopped VM", ToolCategory.Lifecycle, ToolPriority.P0),
-        new("vm_stop", "Stop a VM (graceful or force)", ToolCategory.Lifecycle, ToolPriority.P0),
+        new("vm_stop",
+            "Stop a VM (graceful or force). Optional timeoutSeconds (1–3600, default 120) bounds the stop; " +
+            "invalid values return INVALID_PARAMETER.", ToolCategory.Lifecycle, ToolPriority.P0),
         new("vm_restart", "Restart a VM", ToolCategory.Lifecycle, ToolPriority.P1),
         new("vm_os_install", "Install OS from ISO image — fully automated, single call", ToolCategory.Lifecycle, ToolPriority.P1),
         new("vm_destroy", "Stop, remove VM, and cleanup resources", ToolCategory.Lifecycle, ToolPriority.P0),
@@ -64,8 +83,8 @@ public static class ToolCatalog
         new("vm_status", "Get detailed VM status", ToolCategory.Discovery, ToolPriority.P0),
         new("vm_wait_ready", WaitReadyDescription, ToolCategory.Discovery, ToolPriority.P1),
 
-        new("vm_run_command", "Execute single command on guest VM", ToolCategory.Execution, ToolPriority.P0),
-        new("vm_run_script", "Execute multi-line script on guest VM", ToolCategory.Execution, ToolPriority.P1),
+        new("vm_run_command", RunCommandDescription, ToolCategory.Execution, ToolPriority.P0),
+        new("vm_run_script", RunScriptDescription, ToolCategory.Execution, ToolPriority.P1),
 
         new("vm_copy_file", "Copy file or directory from host to guest", ToolCategory.FileTransfer, ToolPriority.P0),
         new("vm_get_file", "Retrieve file from guest to host", ToolCategory.FileTransfer, ToolPriority.P1),

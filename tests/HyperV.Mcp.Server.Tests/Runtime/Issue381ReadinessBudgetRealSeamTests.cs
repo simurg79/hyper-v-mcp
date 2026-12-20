@@ -154,6 +154,33 @@ public class Issue381ReadinessBudgetRealSeamTests
             .And.Contain("this does not prove the guest will never be ready");
     }
 
+    [Theory]
+    [InlineData("wait budget exhausted")]
+    [InlineData("observation failed")]
+    public void Failure_AlwaysReportsElapsedSeconds_AndOnlyNamesAnUnmetStepWhilePending(string reason)
+    {
+        var clock = DelayDrivenClock();
+        var budget = new ReadinessBudget(42, clock);
+        budget.UnmetStep.Should().BeNull();
+        clock.Advance(TimeSpan.FromMilliseconds(1250));
+
+        var withoutStep = budget.Failure(VmId, reason);
+        withoutStep.Message.Should().Contain("Elapsed: 1.250s")
+            .And.Contain("Requested wait budget: 42s").And.Contain("effective wait budget: 42s")
+            .And.NotContain("Unmet step");
+
+        budget.UnmetStep = ReadinessBudget.GuestOsDeterminationStep;
+        var pending = budget.Failure(VmId, reason);
+        pending.Message.Should().Contain(VmId).And.Contain(reason).And.Contain("Elapsed: 1.250s")
+            .And.Contain($"Unmet step: {ReadinessBudget.GuestOsDeterminationStep}")
+            .And.Contain("retry after further boot progress");
+        new ErrorMapper().MapException(pending).ErrorCode.Should()
+            .Be(HyperV.Mcp.Server.Models.ErrorCodes.ReadinessNotReached);
+
+        budget.UnmetStep = null;
+        budget.Failure(VmId, reason).Message.Should().NotContain(ReadinessBudget.GuestOsDeterminationStep);
+    }
+
     [Fact]
     public void Failure_WithNoObservation_SaysTheCauseIsUnknown_RatherThanAssertingNotReady()
     {

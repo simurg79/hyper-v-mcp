@@ -4,6 +4,7 @@ using FluentAssertions;
 using HyperV.Mcp.Server.Configuration;
 using HyperV.Mcp.Server.Infrastructure;
 using HyperV.Mcp.Server.Models;
+using HyperV.Mcp.Server.Tests.TestSupport;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -27,6 +28,7 @@ namespace HyperV.Mcp.Server.Tests.Runtime;
 /// See the internal issue tracker and /issues/267.
 /// </summary>
 [Trait("Category", "Runtime")]
+[Collection(LiveVmStateScope.CollectionName)]
 public class Issue144VmPauseSettlePollTests
 {
     private const string LocalHostId = "local";
@@ -355,30 +357,11 @@ public class Issue144VmPauseSettlePollTests
     /// <summary>Operator opt-in for the live round-trip tier (mirrors #125 OQ-1).</summary>
     private const string RunRealPsEnvVar = "HYPERV_MCP_RUN_REAL_PS";
 
-    /// <summary>
-    /// GUID of a DISPOSABLE, currently-RUNNING test VM the operator authorizes for a real
-    /// pause→resume round-trip. MUST NOT be a production or donor VM. When unset, the
-    /// tier skips.
-    /// </summary>
+    // Mutate only explicitly authorized disposable VMs; never production or donor VMs.
     private const string TestVmIdEnvVar = "HYPERV_MCP_TEST_VM_ID";
 
-    /// <summary>
-    /// #267 / LF-D28 live Tier-2 (env-gated; disposable RUNNING test VM only). Drives the real
-    /// <see cref="PowerShellExecutor"/> + real <see cref="HyperVManager"/> to actually pause the
-    /// operator-named VM via the Option A WMI RequestStateChange(32776) path and asserts it reaches
-    /// in-memory "Paused" (6), never "Saved" (5) or the transient "Saving" (9) — i.e. Option A really
-    /// converges on a real host. Best-effort resumes the VM afterwards so the host is left as found.
-    ///
-    /// SCOPE: this validates the HOST-SIDE CIM pause path (Msvm_ComputerSystem by GUID), which is
-    /// guest-OS-agnostic, so it covers both TC-W10 (Windows guest) and TC-L09 (Linux-host guest) —
-    /// the transition is driven by the virtualization layer, not the guest OS. Tester expands
-    /// per-guest live coverage at Gate 10.
-    ///
-    /// SAFETY/SKIP (mirrors <see cref="Issue125CheckpointVmRealExecutorRegressionTests"/>):
-    /// gated by <see cref="RunRealPsEnvVar"/>==1 AND a non-empty <see cref="TestVmIdEnvVar"/>
-    /// AND an elevated process on a Hyper-V host. xUnit v2 has no first-class skip, so the
-    /// gated paths early-return and REPORT AS PASSED — check the output for "SKIP:" lines.
-    /// </summary>
+    // Host-side pause must reach in-memory Paused regardless of guest OS.
+    // Prerequisite early returns report as passed in xUnit v2; inspect "SKIP:" output.
     [Fact]
     [Trait("Category", "Integration")]
     [Trait("Category", "RealPowerShell")]
@@ -406,7 +389,7 @@ public class Issue144VmPauseSettlePollTests
         if (string.IsNullOrWhiteSpace(liveVmId))
         {
             _output?.WriteLine(
-                $"SKIP: RealExecutor_Pause_ReachesPausedNeverSaved_RoundTrip — {TestVmIdEnvVar} (disposable RUNNING test VM GUID) not set. " +
+                $"SKIP: RealExecutor_Pause_ReachesPausedNeverSaved_RoundTrip — {TestVmIdEnvVar} (disposable test VM GUID) not set. " +
                 "Refusing to pause a live VM without an explicit disposable target (donor/production VMs are out of scope).");
             return;
         }
@@ -414,7 +397,7 @@ public class Issue144VmPauseSettlePollTests
         var manager = BuildRealManager();
         _output?.WriteLine($"Live pause round-trip on test VM {liveVmId}.");
 
-        try
+        await LiveVmStateScope.RunAsync(manager, LocalHostId, liveVmId, "Running", async () =>
         {
             // The real RequestStateChange(32776) request may transit State 9 ('Saving'); the
             // settle-poll must converge on in-memory 'Paused' (6), never 'Saved' (5)/'Saving'.
@@ -429,22 +412,7 @@ public class Issue144VmPauseSettlePollTests
                 "'Saved' would mean the wrong mechanism ran.");
             info.State.Should().Be("Paused",
                 "#267 / LF-D28 live proof: a real successful Option A pause must settle to in-memory 'Paused'.");
-        }
-        finally
-        {
-            // Best-effort restore: resume the VM so the host is left as found. A resume
-            // failure is logged, not thrown, so cleanup never masks the assertion outcome.
-            try
-            {
-                var resumed = await manager.ResumeVmAsync(LocalHostId, liveVmId);
-                _output?.WriteLine($"Cleanup: resumed VM {liveVmId} (state='{resumed.State}').");
-            }
-            catch (Exception cleanupEx)
-            {
-                _output?.WriteLine(
-                    $"Cleanup WARNING: failed to resume VM {liveVmId}: {cleanupEx.Message}. Manual resume may be required.");
-            }
-        }
+        });
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────

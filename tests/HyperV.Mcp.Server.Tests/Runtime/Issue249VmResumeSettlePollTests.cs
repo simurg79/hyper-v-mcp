@@ -4,6 +4,7 @@ using FluentAssertions;
 using HyperV.Mcp.Server.Configuration;
 using HyperV.Mcp.Server.Infrastructure;
 using HyperV.Mcp.Server.Models;
+using HyperV.Mcp.Server.Tests.TestSupport;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -45,6 +46,7 @@ namespace HyperV.Mcp.Server.Tests.Runtime;
 /// See the internal issue tracker
 /// </summary>
 [Trait("Category", "Runtime")]
+[Collection(LiveVmStateScope.CollectionName)]
 public class Issue249VmResumeSettlePollTests
 {
     private const string LocalHostId = "local";
@@ -366,24 +368,11 @@ public class Issue249VmResumeSettlePollTests
     /// <summary>Operator opt-in for the live round-trip tier (mirrors #144 / #125 OQ-1).</summary>
     private const string RunRealPsEnvVar = "HYPERV_MCP_RUN_REAL_PS";
 
-    /// <summary>
-    /// GUID of a DISPOSABLE, currently-PAUSED test VM the operator authorizes for a real
-    /// resume round-trip. MUST NOT be a production or donor VM. When unset, the tier skips.
-    /// </summary>
+    // Mutate only explicitly authorized disposable VMs; never production or donor VMs.
     private const string TestVmIdEnvVar = "HYPERV_MCP_TEST_VM_ID";
 
-    /// <summary>
-    /// Live Tier-2 (env-gated; disposable PAUSED test VM only). Drives the real
-    /// <see cref="PowerShellExecutor"/> + real <see cref="HyperVManager"/> to actually
-    /// Resume-VM the operator-named VM and asserts the returned envelope NEVER surfaces
-    /// the transient "Starting" — i.e. the settle-poll really converged on a real host.
-    /// Best-effort re-pauses the VM afterwards so the host is left as found.
-    ///
-    /// SAFETY/SKIP (mirrors <see cref="Issue144VmPauseSettlePollTests"/>):
-    /// gated by <see cref="RunRealPsEnvVar"/>==1 AND a non-empty <see cref="TestVmIdEnvVar"/>
-    /// AND an elevated process on a Hyper-V host. xUnit v2 has no first-class skip, so the
-    /// gated paths early-return and REPORT AS PASSED — check the output for "SKIP:" lines.
-    /// </summary>
+    // A real resume can return mid-transition, which mocked projections cannot expose.
+    // Prerequisite early returns report as passed in xUnit v2; inspect "SKIP:" output.
     [Fact]
     [Trait("Category", "Integration")]
     [Trait("Category", "RealPowerShell")]
@@ -411,7 +400,7 @@ public class Issue249VmResumeSettlePollTests
         if (string.IsNullOrWhiteSpace(liveVmId))
         {
             _output?.WriteLine(
-                $"SKIP: RealExecutor_ResumeVm_NeverSurfacesStarting_RoundTrip — {TestVmIdEnvVar} (disposable PAUSED test VM GUID) not set. " +
+                $"SKIP: RealExecutor_ResumeVm_NeverSurfacesStarting_RoundTrip — {TestVmIdEnvVar} (disposable test VM GUID) not set. " +
                 "Refusing to resume a live VM without an explicit disposable target (donor/production VMs are out of scope).");
             return;
         }
@@ -419,7 +408,7 @@ public class Issue249VmResumeSettlePollTests
         var manager = BuildRealManager();
         _output?.WriteLine($"Live resume round-trip on test VM {liveVmId}.");
 
-        try
+        await LiveVmStateScope.RunAsync(manager, LocalHostId, liveVmId, "Paused", async () =>
         {
             // The real Resume-VM returns mid-transition in State 7 ('Starting'); the settle-poll
             // must converge so the projected envelope is the contract 'Running', never 'Starting'.
@@ -431,22 +420,7 @@ public class Issue249VmResumeSettlePollTests
                 "NOT surface the transient 'Starting' on the envelope after convergence.");
             info.State.Should().Be("Running",
                 "#249 live proof: a real successful resume must settle to 'Running'.");
-        }
-        finally
-        {
-            // Best-effort restore: re-pause the VM so the host is left as found. A pause
-            // failure is logged, not thrown, so cleanup never masks the assertion outcome.
-            try
-            {
-                var paused = await manager.PauseVmAsync(LocalHostId, liveVmId);
-                _output?.WriteLine($"Cleanup: re-paused VM {liveVmId} (state='{paused.State}').");
-            }
-            catch (Exception cleanupEx)
-            {
-                _output?.WriteLine(
-                    $"Cleanup WARNING: failed to re-pause VM {liveVmId}: {cleanupEx.Message}. Manual pause may be required.");
-            }
-        }
+        });
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────

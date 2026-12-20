@@ -313,9 +313,27 @@ public class Issue283VmCreateCredentialSeedingTests
 
     // ── Guarantee 3 — a non-generalized or unprobeable base fails early and creates nothing ──
 
+    [Fact]
+    public async Task Probe_ReadsImageStateFromWindowsSetupStateKey_NotWindowsNt()
+    {
+        var executor = new RecordingPowerShellExecutor(script =>
+            IsPreMountProbe(script) ? Ok("NOT_MOUNTED") : Ok(WithIssuedNonce(script, "GENERALIZED")));
+
+        await BuildGeneralizationProbe(executor).ProbeAsync(BaseVhdxPath);
+
+        var probeScript = executor.Calls.Single(call => IsGeneralizationProbe(call.Script)).Script;
+        probeScript.Should().Contain(
+            @"Get-ItemProperty -Path ""HKLM:\$hiveKey\Microsoft\Windows\CurrentVersion\Setup\State"" -Name 'ImageState' -ErrorAction Stop");
+        probeScript.Should().NotContain(@"Microsoft\Windows NT\CurrentVersion\Setup\State",
+            "Windows Setup writes ImageState under Windows, not Windows NT.");
+    }
+
     [Theory]
     [InlineData("NOT_GENERALIZED")]
     [InlineData("ERROR:the offline hive could not be loaded")]
+    [InlineData("ERROR:the Setup State registry key does not exist")]
+    [InlineData("ERROR:the ImageState registry value does not exist")]
+    [InlineData("ERROR:access to the registry key is denied")]
     [InlineData("something unrecognized")]
     public async Task Create_WithPassword_NonGeneralizedBase_FailsBeforeAnyArtifactExists(string probeVerdict)
     {

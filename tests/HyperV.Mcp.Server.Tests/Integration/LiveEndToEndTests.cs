@@ -43,6 +43,7 @@ public class LiveEndToEndTests : IAsyncLifetime
     private HostResolver? _hostResolver;
     private ConcurrencyGate? _concurrencyGate;
     private SessionStore? _sessionStore;
+    private PowerShellHost? _powerShellHost;
     private ToolDispatcher? _dispatcher;
 
     // Track VM IDs created during tests for best-effort cleanup
@@ -136,14 +137,14 @@ public class LiveEndToEndTests : IAsyncLifetime
         var errorMapper = new ErrorMapper();
 
         // Phase 2 (issue #52): in-process PowerShell host + direct channel.
-        var psHost = new PowerShellHost(loggerFactory.CreateLogger<PowerShellHost>());
+        _powerShellHost = new PowerShellHost(loggerFactory.CreateLogger<PowerShellHost>());
 
         _sessionStore = new SessionStore(
-            psHost,
+            _powerShellHost,
             loggerFactory.CreateLogger<SessionStore>());
 
         var directChannel = new PowerShellDirectChannel(
-            psHost,
+            _powerShellHost,
             _sessionStore,
             loggerFactory.CreateLogger<PowerShellDirectChannel>());
 
@@ -152,7 +153,8 @@ public class LiveEndToEndTests : IAsyncLifetime
             _hostResolver,
             _serverOptions,
             loggerFactory.CreateLogger<HyperVManager>(),
-            new HyperV.Mcp.Server.Tests.Runtime.TestIsoInspector());
+            new HyperV.Mcp.Server.Tests.Runtime.TestIsoInspector(),
+            psHost: _powerShellHost);
 
         var commandExecutor = new CommandExecutor(
             directChannel,
@@ -210,6 +212,7 @@ public class LiveEndToEndTests : IAsyncLifetime
         }
 
         _sessionStore?.Dispose();
+        _powerShellHost?.Dispose();
         _concurrencyGate?.Dispose();
     }
 
@@ -229,6 +232,14 @@ public class LiveEndToEndTests : IAsyncLifetime
         return string.IsNullOrEmpty(testSuffix)
             ? $"e2e-test-{timestamp}-{random}"
             : $"e2e-test-{testSuffix}-{timestamp}-{random}";
+    }
+
+    private static string GetAdminPassword()
+    {
+        var password = Environment.GetEnvironmentVariable("HYPERV_MCP_VM_PASSWORD");
+        if (string.IsNullOrWhiteSpace(password))
+            throw new InvalidOperationException("Set HYPERV_MCP_VM_PASSWORD before creating a live-test VM.");
+        return password;
     }
 
     /// <summary>
@@ -361,7 +372,12 @@ public class LiveEndToEndTests : IAsyncLifetime
             // Step 1: Create VM
             _output.WriteLine($"Creating VM: {vmName}");
             var createResult = await _dispatcher!.DispatchAsync("vm_create",
-                new Dictionary<string, object?> { ["name"] = vmName });
+                new Dictionary<string, object?>
+                {
+                    ["name"] = vmName,
+                    ["autoStart"] = true,
+                    ["adminPassword"] = GetAdminPassword(),
+                });
             AssertSuccessResponse(createResult);
             vmId = ExtractAndTrackVmId(createResult);
             _output.WriteLine($"VM created with ID: {vmId}");
@@ -464,7 +480,11 @@ public class LiveEndToEndTests : IAsyncLifetime
             // Create a VM
             _output.WriteLine($"Creating VM: {vmName}");
             var createResult = await _dispatcher!.DispatchAsync("vm_create",
-                new Dictionary<string, object?> { ["name"] = vmName });
+                new Dictionary<string, object?>
+                {
+                    ["name"] = vmName,
+                    ["adminPassword"] = GetAdminPassword(),
+                });
             AssertSuccessResponse(createResult);
             vmId = ExtractAndTrackVmId(createResult);
             _output.WriteLine($"VM created with ID: {vmId}");
@@ -657,7 +677,12 @@ public class LiveEndToEndTests : IAsyncLifetime
             // Step 1: vm_create — create a VM
             _output.WriteLine($"Step 1: Creating VM: {vmName}");
             var createResult = await _dispatcher!.DispatchAsync("vm_create",
-                new Dictionary<string, object?> { ["name"] = vmName });
+                new Dictionary<string, object?>
+                {
+                    ["name"] = vmName,
+                    ["autoStart"] = true,
+                    ["adminPassword"] = GetAdminPassword(),
+                });
             AssertSuccessResponse(createResult);
             vmId = ExtractAndTrackVmId(createResult);
             _output.WriteLine($"VM created with ID: {vmId}");
@@ -925,7 +950,12 @@ public class LiveEndToEndTests : IAsyncLifetime
             // Create a VM
             _output.WriteLine($"Creating VM: {vmName}");
             var createResult = await _dispatcher!.DispatchAsync("vm_create",
-                new Dictionary<string, object?> { ["name"] = vmName });
+                new Dictionary<string, object?>
+                {
+                    ["name"] = vmName,
+                    ["autoStart"] = true,
+                    ["adminPassword"] = GetAdminPassword(),
+                });
             AssertSuccessResponse(createResult);
             vmId = ExtractAndTrackVmId(createResult);
             _output.WriteLine($"VM created with ID: {vmId}");

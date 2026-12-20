@@ -151,10 +151,10 @@ public class VmLifecycleFlowTests
         _gate.Setup(g => g.AcquireVmLockAsync("local", "test-vm", It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync(vmLock);
 
         var stopped = new VmInfo { VmId = "test-vm", Name = "test-vm", State = "Off", HostId = "local" };
-        _hvManager.Setup(m => m.StopVmAsync("local", "test-vm", false, It.IsAny<CancellationToken>()))
+        _hvManager.Setup(m => m.StopVmAsync("local", "test-vm", false, 120, It.IsAny<CancellationToken>()))
             .ReturnsAsync(stopped);
 
-        var result = await _hvManager.Object.StopVmAsync("local", "test-vm", false, CancellationToken.None);
+        var result = await _hvManager.Object.StopVmAsync("local", "test-vm", false, 120, CancellationToken.None);
 
         result.State.Should().Be("Off",
             "gracefully stopped VM should be in Off state");
@@ -415,7 +415,7 @@ public class VmLifecycleFlowTests
     {
         const string vmGuid = "12345678-1234-1234-1234-123456789abc";
         var hvManager = new Mock<IHyperVManager>();
-        hvManager.Setup(m => m.StopVmAsync("local", vmGuid, false, It.IsAny<CancellationToken>()))
+        hvManager.Setup(m => m.StopVmAsync("local", vmGuid, false, 120, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new VmInfo { VmId = vmGuid, Name = "test-vm", State = "Off", HostId = "local" });
 
         var dispatcher = CreateMockedDispatcher(hvManager: hvManager);

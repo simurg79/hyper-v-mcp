@@ -1,3 +1,4 @@
+using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 using FluentAssertions;
 using HyperV.Mcp.Server.Infrastructure;
@@ -5,6 +6,7 @@ using HyperV.Mcp.Server.Tests.TestSupport;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace HyperV.Mcp.Server.Tests.Runtime;
 
@@ -13,18 +15,33 @@ namespace HyperV.Mcp.Server.Tests.Runtime;
 [Trait("Category", "Runtime")]
 public class PowerShellHostTests
 {
+    private readonly ITestOutputHelper _output;
+
+    public PowerShellHostTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
     /// <summary>Probe the module manifest to avoid heavyweight runspace initialization before deciding to skip.</summary>
-    private static bool HyperVModuleAvailable()
+    private bool HyperVModuleAvailable()
     {
         try
         {
             var systemRoot = Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows";
-            var manifest = Path.Combine(systemRoot,
-                "System32", "WindowsPowerShell", "v1.0", "Modules", "Hyper-V", "Hyper-V.psd1");
-            return File.Exists(manifest);
+            var moduleDirectory = Path.Combine(systemRoot,
+                "System32", "WindowsPowerShell", "v1.0", "Modules", "Hyper-V");
+            var available = File.Exists(Path.Combine(moduleDirectory, "Hyper-V.psd1"))
+                || (Directory.Exists(moduleDirectory)
+                    && Directory.EnumerateDirectories(moduleDirectory).Any(versionDirectory =>
+                        File.Exists(Path.Combine(versionDirectory, "Hyper-V.psd1"))));
+            _output.WriteLine(available
+                ? "RUN: Hyper-V module found; executing real-host test."
+                : "SKIP: Hyper-V module not found.");
+            return available;
         }
         catch
         {
+            _output.WriteLine("SKIP: Hyper-V module lookup failed.");
             return false;
         }
     }
@@ -204,6 +221,84 @@ public class PowerShellHostTests
         thrown.Should().NotBeOfType<TimeoutException>();
     }
 
+
+    [Fact]
+    public async Task InvokeWithTimeoutAsync_TimeoutThenCallerCancellationWhileStopping_ThrowsOperationCanceledNotTimeout()
+    {
+        var initialSessionState = InitialSessionState.CreateDefault();
+        initialSessionState.Commands.Add(new SessionStateCmdletEntry(
+            "Wait-TestPipelineStop", typeof(WaitForPipelineStopCommand), null));
+        using var host = new BareRunspaceHost(NullLogger<PowerShellHost>.Instance, initialSessionState);
+
+        var version = await host.InvokeAsync("$PSVersionTable.PSVersion.Major");
+        version.Success.Should().BeTrue($"stderr: {version.Stderr}");
+        version.Output.Should().ContainSingle().Which.Should().Be(7,
+            "this regression must exercise a real PS7 runspace without fallback");
+
+        var pipelineStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releasePipeline = new ManualResetEventSlim();
+        using var callerCancellation = new CancellationTokenSource();
+        var invocation = host.InvokeWithTimeoutAsync(
+            script: "Wait-TestPipelineStop -PipelineStarted $pipelineStarted " +
+                "-StopStarted $stopStarted -ReleasePipeline $releasePipeline",
+            args: new Dictionary<string, object?>
+            {
+                ["pipelineStarted"] = pipelineStarted,
+                ["stopStarted"] = stopStarted,
+                ["releasePipeline"] = releasePipeline,
+            },
+            timeoutSeconds: 1,
+            ct: callerCancellation.Token);
+
+        Exception? thrown = null;
+        try
+        {
+            await pipelineStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await stopStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            callerCancellation.IsCancellationRequested.Should().BeFalse(
+                "only the timeout can have initiated StopProcessing");
+            invocation.IsCompleted.Should().BeFalse(
+                "the pipeline must still be stopping when the caller cancels");
+
+            callerCancellation.Cancel();
+            callerCancellation.IsCancellationRequested.Should().BeTrue();
+            invocation.IsCompleted.Should().BeFalse(
+                "classification must wait until after caller cancellation");
+        }
+        finally
+        {
+            releasePipeline.Set();
+            thrown = await Record.ExceptionAsync(() => invocation.WaitAsync(TimeSpan.FromSeconds(15)));
+        }
+
+        thrown.Should().BeAssignableTo<OperationCanceledException>(
+            "caller cancellation takes precedence over an already-expired timeout");
+        thrown.Should().NotBeOfType<TimeoutException>();
+        _output.WriteLine("PS7: timeout entered StopProcessing; caller cancelled before pipeline release; outcome was cancellation.");
+    }
+
+    [Cmdlet("Wait", "TestPipelineStop")]
+    public sealed class WaitForPipelineStopCommand : PSCmdlet
+    {
+        [Parameter(Mandatory = true)]
+        public TaskCompletionSource<bool> PipelineStarted { get; set; } = null!;
+
+        [Parameter(Mandatory = true)]
+        public TaskCompletionSource<bool> StopStarted { get; set; } = null!;
+
+        [Parameter(Mandatory = true)]
+        public ManualResetEventSlim ReleasePipeline { get; set; } = null!;
+
+        // Keep Invoke from returning until the test has cancelled the caller.
+        protected override void ProcessRecord()
+        {
+            PipelineStarted.TrySetResult(true);
+            ReleasePipeline.Wait();
+        }
+
+        protected override void StopProcessing() => StopStarted.TrySetResult(true);
+    }
 
     /// <summary>Require ArgumentNullException or qualifying ParameterBindingException plus a message starting "Value cannot be null".
     /// Substring-only matching masked real PS5.1 fallback module-load failures.</summary>
@@ -917,12 +1012,20 @@ public class PowerShellHostTests
     /// installed.</summary>
     private sealed class BareRunspaceHost : PowerShellHost
     {
-        public BareRunspaceHost(ILogger<PowerShellHost> logger) : base(logger) { }
+        private readonly InitialSessionState? _initialSessionState;
+
+        public BareRunspaceHost(ILogger<PowerShellHost> logger, InitialSessionState? initialSessionState = null)
+            : base(logger)
+        {
+            _initialSessionState = initialSessionState;
+        }
 
         protected override Task<(Runspace Runspace, PowerShellEdition Edition)>
             ProbeAndOpenRunspaceAsync(CancellationToken ct)
         {
-            var rs = RunspaceFactory.CreateRunspace();
+            var rs = _initialSessionState is null
+                ? RunspaceFactory.CreateRunspace()
+                : RunspaceFactory.CreateRunspace(_initialSessionState);
             rs.Open();
             return Task.FromResult((rs, PowerShellEdition.PowerShell7));
         }

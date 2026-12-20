@@ -62,8 +62,18 @@ This MCP server enables AI agents (Roo, Claude Desktop, GitHub Copilot, Cursor, 
 power state, accounts, or guest files. Success means **this call freshly authenticated the resolved
 identity and positively completed a read-only guest operation**. Running state and a healthy
 heartbeat are only prefilters, never proof of guest-login readiness. Existing host selection and
-unsupported or undetermined guest-routing refusals remain authoritative; no transport is guessed.
+determined-but-unsupported guest-routing refusals remain authoritative; no transport is guessed.
 Use `vm_status` when only power state is needed.
+
+Guest OS identity can be temporarily unavailable after restart or checkpoint restore. The wait treats
+this as **pending**, retrying within the same budget without selecting a transport, authenticating,
+or running a guest operation until identity is known. Identity discovery alone is not readiness.
+At expiry, `READINESS_NOT_REACHED` names the VM and the condition actually blocking progress,
+with elapsed seconds and requested/effective budgets. It names **guest OS determination** when
+identity discovery is blocking progress, including the wait before retrying it. If heartbeat or VM
+state is blocking progress instead, it names that condition even if guest OS identity remains unknown.
+For pending identity, retry after further guest startup progress; this condition is not a
+`SESSION_FAILED` readiness refusal.
 
 Inputs: required `vmId`, optional `hostId`, `username`, `password`, and `timeoutSeconds`.
 Each supplied credential field takes precedence over its corresponding default,
@@ -97,7 +107,9 @@ Failures retain the existing failure envelope without a successful readiness pay
   wait and retry after a recent start**; an ambiguous rejection does not prove which cause applies.
 - **`READINESS_NOT_REACHED` — observation failed:** guest-login readiness could not be reliably checked.
   The message distinguishes this from budget exhaustion, supplies a safe cause or states it is unknown,
-  and identifies the VM. Correct an identified access problem before retrying.
+  and identifies the VM. Unexpected host-side errors include their type and message, with passwords
+  removed; the server logs one warning with the same text. Correct an identified access
+  problem before retrying.
 - Missing VM, invalid input, unsupported host or guest, undetermined routing, and concurrency refusals
   retain their specific failure meanings. Caller cancellation retains the existing cancellation outcome.
 
@@ -282,6 +294,20 @@ $env:HYPERV_MCP_DUMP_PS_SCRIPTS = "C:\hvmcp-debug"
 | Issue | Detail | Workaround |
 |-------|--------|------------|
 | pwsh 7+ Hyper-V probe fails on Windows 11 26200+ | `Get-VM` throws "Value cannot be null" when spawned non-interactively in pwsh due to a WMI provider bug on recent Windows 11 Insider builds. The server detects this and falls back to `powershell.exe` 5.1 automatically. | No action needed — fallback is automatic. Will resolve when Microsoft fixes the WMI provider. |
+
+### Guest commands refused immediately after restart or checkpoint restore
+
+While no known classification or affirmative guest OS evidence is available, `vm_run_command` and
+`vm_run_script` refuse routing with `SESSION_FAILED`. **No transport was selected and the command
+did not run**; this is not a session-open failure. Ordinary commands retain bounded classification,
+not a readiness wait. Retry after further guest startup progress, or call `vm_wait_ready` with
+credentials and a wait budget before dependent work. Handle that wait's result before proceeding;
+determining the OS alone does not guarantee authentication or command success.
+
+First identity evidence was observed at **+3208 ms** and **+6356 ms** after restart in two trials on
+one host.
+These are **observations, not bounds or guarantees**. The window can be longer, and neither fixed
+delay guarantees recovery.
 
 ### Smoke startup failure: `Get-VMHost` probe `CommandNotFoundException: 'Select-Object'`
 

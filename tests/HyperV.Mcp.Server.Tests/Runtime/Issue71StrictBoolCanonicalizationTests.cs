@@ -110,7 +110,7 @@ public class Issue71StrictBoolCanonicalizationTests
         response.Error.Should().Contain("force");
 
         _hvManager.Verify(
-            m => m.StopVmAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
+            m => m.StopVmAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), 120, It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -150,7 +150,7 @@ public class Issue71StrictBoolCanonicalizationTests
     [InlineData("false", false)]
     public async Task VmStop_RawLowercaseStringForce_RoutesNormally(string raw, bool expectedForce)
     {
-        _hvManager.Setup(m => m.StopVmAsync(LocalHostId, TestVmGuid, expectedForce, It.IsAny<CancellationToken>()))
+        _hvManager.Setup(m => m.StopVmAsync(LocalHostId, TestVmGuid, expectedForce, 120, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new VmInfo { VmId = TestVmGuid, Name = "test-vm", State = "Off", HostId = LocalHostId });
 
         var dispatcher = CreateDispatcher();
@@ -168,7 +168,7 @@ public class Issue71StrictBoolCanonicalizationTests
         response!.Success.Should().BeTrue(
             $"raw lowercase string '{raw}' must be accepted as canonical (option B).");
         _hvManager.Verify(
-            m => m.StopVmAsync(LocalHostId, TestVmGuid, expectedForce, It.IsAny<CancellationToken>()),
+            m => m.StopVmAsync(LocalHostId, TestVmGuid, expectedForce, 120, It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -177,7 +177,7 @@ public class Issue71StrictBoolCanonicalizationTests
     [InlineData("false", false)]
     public async Task VmStop_JsonStringLowercaseForce_RoutesNormally(string s, bool expectedForce)
     {
-        _hvManager.Setup(m => m.StopVmAsync(LocalHostId, TestVmGuid, expectedForce, It.IsAny<CancellationToken>()))
+        _hvManager.Setup(m => m.StopVmAsync(LocalHostId, TestVmGuid, expectedForce, 120, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new VmInfo { VmId = TestVmGuid, Name = "test-vm", State = "Off", HostId = LocalHostId });
 
         var dispatcher = CreateDispatcher();
@@ -195,7 +195,7 @@ public class Issue71StrictBoolCanonicalizationTests
         response!.Success.Should().BeTrue(
             $"JsonElement-of-kind-String '{s}' must be accepted as canonical (option B).");
         _hvManager.Verify(
-            m => m.StopVmAsync(LocalHostId, TestVmGuid, expectedForce, It.IsAny<CancellationToken>()),
+            m => m.StopVmAsync(LocalHostId, TestVmGuid, expectedForce, 120, It.IsAny<CancellationToken>()),
             Times.Once);
     }
 }

@@ -108,8 +108,10 @@ public sealed class GuestChannelRouter : IPowerShellDirectChannel
                 outcome);
             throw new GuestRoutingUnavailableException(
                 vmId,
-                $"The guest OS of VM '{vmId}' was not determined, so no transport was selected. " +
-                "The command can succeed once that guest's operating system becomes determinable.");
+                $"The guest OS of VM '{vmId}' was not determined, so no transport was selected and the command did not run. " +
+                "This is expected shortly after a restart or checkpoint restore. Retry after further guest startup progress, " +
+                "or call vm_wait_ready with credentials and a wait budget. " +
+                "Once the guest becomes determinable, routing can proceed; authentication and command success are not guaranteed.");
         }
 
         if (hint.GuestOs == GuestOsKind.Linux)

@@ -195,9 +195,9 @@ while ((Get-Date) -lt $deadline) {{
                 $isCredentialRejection = $true
                 break
             }}
-            if ($failureTypeName -eq 'System.Management.Automation.Remoting.PSRemotingTransportException'
-                -or $failureTypeName -eq 'System.Management.Automation.Remoting.PSRemotingDataStructureException'
-                -or $failureTypeName -eq 'System.Management.Automation.PSRemotingDataStructureException') {{
+            if ($failureTypeName -eq 'System.Management.Automation.Remoting.PSRemotingTransportException' -or
+                $failureTypeName -eq 'System.Management.Automation.Remoting.PSRemotingDataStructureException' -or
+                $failureTypeName -eq 'System.Management.Automation.PSRemotingDataStructureException') {{
                 $isTransport = $true
                 break
             }}

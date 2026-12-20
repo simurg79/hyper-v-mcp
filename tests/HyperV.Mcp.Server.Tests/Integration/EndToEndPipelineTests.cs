@@ -184,7 +184,7 @@ public class EndToEndPipelineTests : IDisposable
             .Setup(m => m.GetVmStatusAsync("local", VmGuid1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(statusVm);
         _mockHyperVManager
-            .Setup(m => m.StopVmAsync("local", VmGuid1, false, It.IsAny<CancellationToken>()))
+            .Setup(m => m.StopVmAsync("local", VmGuid1, false, 120, It.IsAny<CancellationToken>()))
             .ReturnsAsync(stoppedVm);
         _mockHyperVManager
             .Setup(m => m.DestroyVmAsync("local", VmGuid1, It.IsAny<CancellationToken>()))
@@ -240,7 +240,7 @@ public class EndToEndPipelineTests : IDisposable
         _mockHyperVManager.Verify(m => m.CreateVmAsync("local", "test-vm", null, 2, 4096, It.IsAny<bool>(), It.IsAny<bool>() /* verifyBaseImageHash */, It.IsAny<CancellationToken>()), Times.Once);
         _mockHyperVManager.Verify(m => m.StartVmAsync("local", VmGuid1, It.IsAny<CancellationToken>()), Times.Once);
         _mockHyperVManager.Verify(m => m.GetVmStatusAsync("local", VmGuid1, It.IsAny<CancellationToken>()), Times.Once);
-        _mockHyperVManager.Verify(m => m.StopVmAsync("local", VmGuid1, false, It.IsAny<CancellationToken>()), Times.Once);
+        _mockHyperVManager.Verify(m => m.StopVmAsync("local", VmGuid1, false, 120, It.IsAny<CancellationToken>()), Times.Once);
         _mockHyperVManager.Verify(m => m.DestroyVmAsync("local", VmGuid1, It.IsAny<CancellationToken>()), Times.Once);
     }
 

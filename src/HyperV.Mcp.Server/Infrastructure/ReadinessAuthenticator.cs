@@ -118,7 +118,7 @@ finally {{ Remove-Variable -Name '{sessionVariable}' -Scope Local -Force -ErrorA
             budget.Record("authentication-completed");
             budget.LastObservation = "Fresh authentication completed; the guest operation is not yet confirmed.";
             budget.Check("confirmation", vmId, ct);
-            var result = await client.ExecuteAsync("echo HVMCP_READY", ct).ConfigureAwait(false);
+            var result = await client.ExecuteReadinessCommandAsync("echo HVMCP_READY", ct).ConfigureAwait(false);
             budget.Record("confirmation-completed");
             ct.ThrowIfCancellationRequested();
             return ReadinessVerdict.Evaluate(result.ExitStatus == 0,

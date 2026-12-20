@@ -25,7 +25,7 @@ public interface IHyperVManager
     /// Stop a running VM. Force=true for hard power off.
     /// </summary>
     Task<VmInfo> StopVmAsync(string hostId, string vmId, bool force = false,
-        CancellationToken ct = default);
+        int timeoutSeconds = 120, CancellationToken ct = default);
 
     /// <summary>
     /// Destroy a VM: stop + remove + cleanup resources.
@@ -101,9 +101,6 @@ public interface IHyperVManager
         string? guestUsername = null,
         CancellationToken ct = default);
 
-    /// <summary> Returns the host-side absolute path to the primary VHDX attached to the named VM via
-    /// <c>Get-VMHardDiskDrive | Select-Object -First 1</c>. Throws <see cref="VmNotFoundException"/> when the VM does
-    /// not exist; throws <see cref="InvalidOperationException"/> when the VM has no attached VHDX. Used by
-    /// <c>vm_create_base_image</c> to locate the disk to copy. </summary>
-    Task<string> GetPrimaryVhdxPathAsync(string hostId, string vmName, CancellationToken ct = default);
+    /// <summary>Uses the resolved VM ID so a rename during sysprep cannot select another VM's disk.</summary>
+    Task<string> GetPrimaryVhdxPathAsync(string hostId, string vmId, CancellationToken ct = default);
 }

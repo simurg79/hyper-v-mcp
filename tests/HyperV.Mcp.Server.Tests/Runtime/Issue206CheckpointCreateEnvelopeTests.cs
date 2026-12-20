@@ -289,34 +289,6 @@ public class Issue206CheckpointCreateEnvelopeTests
         stdout.Should().NotContain("WARNING:", "VC-CE-D6 removes the duplicate-name Write-Warning");
     }
 
-    // --- T7: real powershell.exe regression — now implemented elsewhere -------
-
-    /// <summary>
-    /// The real (non-mocked) <c>Checkpoint-VM</c> regression that this slot reserved is
-    /// now implemented as a first-class test in
-    /// <see cref="Issue125CheckpointVmRealExecutorRegressionTests"/> (Issue #125 / CPF-D7):
-    ///   • a selection assertion that the real <see cref="PowerShellExecutor"/> resolves
-    ///     <c>Checkpoint-VM</c> parameter metadata under <c>-NonInteractive</c> (runs on any
-    ///     Hyper-V host, no VM), and
-    ///   • an env-gated (<c>HYPERV_MCP_RUN_REAL_PS=1</c> + <c>HYPERV_MCP_TEST_VM_ID</c>)
-    ///     real create→delete round-trip on a disposable test VM with guaranteed cleanup.
-    /// This closes the KG-3 live-vs-unit gap the #206 mocked executor could not cover.
-    /// This residual marker simply asserts the live tier remains OFF by default so the
-    /// mocked #206 suite never spawns a real interpreter.
-    /// </summary>
-    [Fact]
-    [Trait("Category", "RealPowerShell")]
-    public void T7_RealPowerShell_RegressionMovedToIssue125Suite()
-    {
-        // The live tier is opt-in ONLY on the exact literal "1"; every other value (unset,
-        // "0", or CI's common "false") leaves it OFF. Keying off "1" — rather than treating
-        // any non-"0" value as enabled — avoids a spurious failure when HYPERV_MCP_RUN_REAL_PS=false.
-        var enable = Environment.GetEnvironmentVariable("HYPERV_MCP_RUN_REAL_PS");
-        Assert.True(enable != "1",
-            "Real-PowerShell Checkpoint-VM regression now lives in Issue125CheckpointVmRealExecutorRegressionTests; " +
-            "the mocked #206 suite stays mock-only by default.");
-    }
-
     // --- T8: parser unit (happy path with create validator) -------------------
 
     [Fact]

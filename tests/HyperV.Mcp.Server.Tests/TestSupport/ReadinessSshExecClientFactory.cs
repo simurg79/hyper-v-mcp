@@ -52,16 +52,21 @@ public sealed class ReadinessSshExecClient : ISshExecClient
     public bool IsConnected => DisposeCount == 0;
 
     public Task<SshCommandResult> ExecuteAsync(string commandText, CancellationToken ct = default)
+        => throw new InvalidOperationException("Readiness must preserve the raw exit status.");
+
+    public Task<ReadinessCommandResult> ExecuteReadinessCommandAsync(
+        string commandText, CancellationToken ct = default)
     {
         _commands.Add(commandText);
         ct.ThrowIfCancellationRequested();
         return _confirmMode switch
         {
-            "empty" => Task.FromResult(new SshCommandResult(string.Empty, string.Empty, 0)),
-            "nonsentinel" => Task.FromResult(new SshCommandResult("SOMETHING_ELSE", string.Empty, 0)),
-            "nonzero" => Task.FromResult(new SshCommandResult(ReadinessVerdict.Sentinel, "boom", 1)),
+            "empty" => Task.FromResult(new ReadinessCommandResult(string.Empty, string.Empty, 0)),
+            "nonsentinel" => Task.FromResult(new ReadinessCommandResult("SOMETHING_ELSE", string.Empty, 0)),
+            "nonzero" => Task.FromResult(new ReadinessCommandResult(ReadinessVerdict.Sentinel, "boom", 1)),
+            "missing-status" => Task.FromResult(new ReadinessCommandResult(ReadinessVerdict.Sentinel, string.Empty, null)),
             "fault" => throw new System.Net.Sockets.SocketException(10054),
-            _ => Task.FromResult(new SshCommandResult(ReadinessVerdict.Sentinel, string.Empty, 0)),
+            _ => Task.FromResult(new ReadinessCommandResult(ReadinessVerdict.Sentinel, string.Empty, 0)),
         };
     }
 

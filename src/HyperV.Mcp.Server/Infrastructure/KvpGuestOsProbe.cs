@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
@@ -32,6 +33,7 @@ public sealed class KvpGuestOsProbe : IGuestOsProbe
 
     /// <summary>Separator emitted between intrinsic items so multi-line CIM-XML can be split back apart.</summary>
     private const string ItemSeparator = "<#KVPITEM#>";
+    private const string ErrorMarker = "<#KVPERR#>";
 
     private readonly IPowerShellExecutor _executor;
     private readonly IHostResolver _hostResolver;
@@ -57,8 +59,22 @@ public sealed class KvpGuestOsProbe : IGuestOsProbe
     /// <inheritdoc />
     public async Task<GuestRoutingHint?> ProbeAsync(string hostId, string vmId, CancellationToken ct)
     {
-        var items = await ReadIntrinsicItemsAsync(hostId, vmId, ct).ConfigureAwait(false);
-        return items is null ? null : BuildHint(items);
+        var outcome = await ProbeOutcomeAsync(hostId, vmId, 2, ct).ConfigureAwait(false);
+        return outcome.Kind == GuestOsProbeOutcomeKind.Determined ? outcome.Hint : null;
+    }
+
+    public async Task<GuestOsProbeOutcome> ProbeOutcomeAsync(
+        string hostId, string vmId, int timeoutSeconds, CancellationToken ct)
+    {
+        var (items, failure) = await ReadIntrinsicItemsAsync(hostId, vmId, timeoutSeconds, ct).ConfigureAwait(false);
+        if (failure is not null)
+            return failure;
+
+        var hint = BuildHint(items!);
+        if (hint is not null)
+            return new GuestOsProbeOutcome(GuestOsProbeOutcomeKind.Determined, hint);
+        return new GuestOsProbeOutcome(items!.ContainsKey(OsNameItem) || items.ContainsKey(OsPlatformIdItem)
+            ? GuestOsProbeOutcomeKind.Inconclusive : GuestOsProbeOutcomeKind.Pending);
     }
 
     /// <inheritdoc />
@@ -73,7 +89,7 @@ public sealed class KvpGuestOsProbe : IGuestOsProbe
         string vmId,
         CancellationToken ct)
     {
-        var items = await ReadIntrinsicItemsAsync(hostId, vmId, ct).ConfigureAwait(false);
+        var (items, _) = await ReadIntrinsicItemsAsync(hostId, vmId, 2, ct).ConfigureAwait(false);
         if (items is null)
         {
             return null;
@@ -84,72 +100,72 @@ public sealed class KvpGuestOsProbe : IGuestOsProbe
         return string.IsNullOrWhiteSpace(sshHost) ? null : (sshHost!, DefaultSshPort);
     }
 
-    /// <summary>
-    /// Reads this VM's KVP intrinsic items, or <c>null</c> when they cannot be read.
-    /// </summary>
-    private async Task<IReadOnlyDictionary<string, string>?> ReadIntrinsicItemsAsync(
-        string hostId,
-        string vmId,
-        CancellationToken ct)
+    private async Task<(IReadOnlyDictionary<string, string>? Items, GuestOsProbeOutcome? Failure)> ReadIntrinsicItemsAsync(
+        string hostId, string vmId, int timeoutSeconds, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(vmId))
-        {
-            return null;
-        }
-
-        // OS evidence MUST belong to the requested host. Hyper-V GUIDs are not unique across
-        // independent hosts, so reading local KVP for a remote request could classify a
-        // same-GUID local VM and select a transport for the wrong machine.
-        var profile = _hostResolver.Resolve(hostId);
-        if (profile is null || !profile.IsLocal)
-        {
-            _logger.LogDebug(
-                "KvpGuestOsProbe: host {HostId} is not local; KVP probing is unsupported there, undeterminable.",
-                hostId);
-            return null;
-        }
-
-        var escapedVmId = vmId.Replace("'", "''");
-        // MUST stay on one physical line. A verbatim C# string cannot express a PowerShell
-        // line-continuation backtick: `` emits two literal backticks, the first escaping the
-        // second, so the command receives a stray positional argument and the probe never runs.
-        var script = $@"
-$ErrorActionPreference = 'Stop'
-$vm = Get-CimInstance -Namespace 'root\virtualization\v2' -ClassName Msvm_ComputerSystem -Filter ""Name='{escapedVmId}'"" -ErrorAction Stop
-$kvp = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_KvpExchangeComponent -ErrorAction Stop
-foreach ($item in $kvp.GuestIntrinsicExchangeItems) {{ Write-Output '{ItemSeparator}'; Write-Output $item }}
-";
-
-        string stdout;
         try
         {
-            var result = await _executor
-                .ExecuteAsync(script, timeoutSeconds: 2, ct, allowDump: false)
-                .ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(vmId))
+                return (null, new GuestOsProbeOutcome(GuestOsProbeOutcomeKind.Failed));
+
+            // GUIDs can repeat across hosts; local evidence must never classify a remote VM.
+            var profile = _hostResolver.Resolve(hostId);
+            if (profile is null || !profile.IsLocal)
+                return (null, new GuestOsProbeOutcome(GuestOsProbeOutcomeKind.Failed));
+
+            var escapedVmId = vmId.Replace("'", "''");
+            var script = $@"
+$ErrorActionPreference = 'Stop'
+try {{
+    $vm = Get-CimInstance -Namespace 'root\virtualization\v2' -ClassName Msvm_ComputerSystem -Filter ""Name='{escapedVmId}'"" -ErrorAction Stop
+    $kvp = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_KvpExchangeComponent -ErrorAction Stop
+    foreach ($item in $kvp.GuestIntrinsicExchangeItems) {{ Write-Output '{ItemSeparator}'; Write-Output $item }}
+}} catch {{
+    $message = $_.Exception.Message -replace '\s+', ' '
+    Write-Output ('{ErrorMarker}' + $_.Exception.GetType().FullName + '|' + $_.Exception.NativeErrorCode + '|' + $message)
+    exit 1
+}}
+";
+            var result = await _executor.ExecuteAsync(script, timeoutSeconds, ct, allowDump: false).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
             if (!result.Success)
-            {
-                return null;
-            }
-            stdout = result.Stdout ?? string.Empty;
+                return (null, new GuestOsProbeOutcome(GuestOsProbeOutcomeKind.Failed,
+                    TimedOut: result.TimedOut, ExitCode: result.ExitCode, Reason: ParseFailureReason(result.Stdout)));
+
+            var rawItems = (result.Stdout ?? string.Empty)
+                .Split(ItemSeparator, StringSplitOptions.RemoveEmptyEntries)
+                .Select(chunk => (object?)chunk.Trim()).ToList();
+            var items = ParseIntrinsicItems(rawItems, out var parsedAnyItem);
+            if (!parsedAnyItem && rawItems.Any(item => !string.IsNullOrWhiteSpace(item?.ToString())))
+                return (null, new GuestOsProbeOutcome(GuestOsProbeOutcomeKind.Failed, ExitCode: result.ExitCode));
+            return (items, null);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            // Absence of a determination is the fail-safe direction: routing falls through to
-            // today's host-scoped default rather than claiming an OS the host cannot confirm.
-            _logger.LogDebug(ex, "KvpGuestOsProbe: KVP read failed for {VmId}; undeterminable.", vmId);
-            return null;
+            _logger.LogDebug("KvpGuestOsProbe: KVP read failed for {VmId}; reason unavailable.", vmId);
+            return (null, new GuestOsProbeOutcome(GuestOsProbeOutcomeKind.Failed));
         }
+    }
 
-        var rawItems = stdout
-            .Split(ItemSeparator, StringSplitOptions.RemoveEmptyEntries)
-            .Select(chunk => (object?)chunk.Trim())
-            .ToList();
+    private static string? ParseFailureReason(string? stdout)
+    {
+        var marker = (stdout ?? string.Empty).Split('\n')
+            .FirstOrDefault(line => line.StartsWith(ErrorMarker, StringComparison.Ordinal));
+        if (marker is null)
+            return null;
+        var fields = marker[ErrorMarker.Length..].Split('|', 3);
+        if (fields.Length != 3)
+            return null;
 
-        return ParseIntrinsicItems(rawItems);
+        var reason = $"{(string.IsNullOrWhiteSpace(fields[1]) ? fields[0] : fields[1])}: {fields[2]}";
+        reason = Regex.Replace(reason, @"\s+", " ");
+        reason = new string(reason.Where(character => !char.IsControl(character)).ToArray()).Trim();
+        return reason.Length > 200 ? reason[..199] + "…" : reason;
     }
 
     /// <summary>What a single intrinsic item says about the guest OS, including "nothing".</summary>
@@ -271,8 +287,13 @@ foreach ($item in $kvp.GuestIntrinsicExchangeItems) {{ Write-Output '{ItemSepara
     /// Each intrinsic item is a CIM-XML <c>INSTANCE</c> fragment whose <c>Name</c> / <c>Data</c>
     /// properties carry the pair.
     /// </summary>
-    internal static IReadOnlyDictionary<string, string> ParseIntrinsicItems(IReadOnlyList<object?> rawItems)
+    internal static IReadOnlyDictionary<string, string> ParseIntrinsicItems(IReadOnlyList<object?> rawItems) =>
+        ParseIntrinsicItems(rawItems, out _);
+
+    private static IReadOnlyDictionary<string, string> ParseIntrinsicItems(
+        IReadOnlyList<object?> rawItems, out bool parsedAnyItem)
     {
+        parsedAnyItem = false;
         var parsed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (rawItems is null)
         {
@@ -292,6 +313,7 @@ foreach ($item in $kvp.GuestIntrinsicExchangeItems) {{ Write-Output '{ItemSepara
             try
             {
                 var instance = XElement.Parse(xml);
+                parsedAnyItem = true;
                 foreach (var property in instance.Elements("PROPERTY"))
                 {
                     var propertyName = property.Attribute("NAME")?.Value;
