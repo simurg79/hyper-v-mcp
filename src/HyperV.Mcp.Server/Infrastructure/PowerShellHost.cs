@@ -627,6 +627,12 @@ public class PowerShellHost : IPowerShellHost, IDisposable
                         invokeException = ex;
                     }
 
+                    if (ps.InvocationStateInfo.State == PSInvocationState.Stopped
+                        && effectiveCt.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException(effectiveCt);
+                    }
+
                     StringBuilder stderrBuilder = new();
 
                     // CLR rendering adds ScriptStackTrace, positional ErrorRecord text and Exception.ToString() frames after the script returns;

@@ -327,7 +327,8 @@ public class Issue381ReadinessAuthenticatorRealSeamTests
             .And.Contain("Last observation: Fresh authentication completed; the guest operation is not yet confirmed.");
         cancellation.IsCancellationRequested.Should().BeTrue();
         client.Verify(connection => connection.Dispose(), Times.Once);
-        client.Verify(connection => connection.ExecuteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        client.Verify(connection => connection.ExecuteReadinessCommandAsync(
+            It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
         factory.VerifyAll();
     }
 
@@ -355,6 +356,20 @@ public class Issue381ReadinessAuthenticatorRealSeamTests
             .Which.Should().Be("echo " + ReadinessVerdict.Sentinel,
                 "the Linux command argument is mandatory — an empty command exits 0 and would fake readiness");
         factory.LastClient.DisposeCount.Should().Be(1, "the readiness connection must be closed");
+    }
+
+    [Fact]
+    public async Task Linux_MissingExitStatus_WithSentinelAndNoErrors_IsRetryableAndStillDisposes()
+    {
+        var factory = new ReadinessSshExecClientFactory { ConfirmMode = "missing-status" };
+
+        var verdict = await BuildAuthenticator(host: null, factory).ConfirmLinuxAsync(
+            VmId, "10.0.0.5", 22, Username, Password, new ReadinessBudget(300), CancellationToken.None);
+
+        verdict.Kind.Should().Be(ReadinessVerdictKind.Obstacle);
+        verdict.CredentialRejected.Should().BeFalse();
+        factory.LastClient!.Commands.Should().Equal("echo HVMCP_READY");
+        factory.LastClient.DisposeCount.Should().Be(1);
     }
 
     [Theory]

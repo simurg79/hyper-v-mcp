@@ -4,6 +4,8 @@ public sealed record ReadinessBoundary(string Step, TimeSpan Elapsed, bool Allow
 
 public sealed class ReadinessBudget
 {
+    public const string GuestOsDeterminationStep = "guest OS determination";
+
     private readonly TimeProvider _clock;
     private readonly long _started;
     private readonly List<ReadinessBoundary> _boundaries = new();
@@ -26,6 +28,11 @@ public sealed class ReadinessBudget
     public TimeSpan Remaining => TimeSpan.FromSeconds(EffectiveSeconds) - Elapsed;
     public IReadOnlyList<ReadinessBoundary> Boundaries => _boundaries.AsReadOnly();
     public string LastObservation { get; set; } = "Cause unknown; no guest-login observation completed.";
+    public string? UnmetStep { get; set; }
+    public string? LastOsDetectionObservation { get; set; }
+
+    internal static string JoinObservations(params string?[] parts) =>
+        string.Join(" ", parts.Where(part => !string.IsNullOrWhiteSpace(part)));
 
     public void Check(string step, string vmId, CancellationToken ct)
     {
@@ -52,9 +59,13 @@ public sealed class ReadinessBudget
 
     public ReadinessNotReachedException Failure(string vmId, string reason) => new(
         vmId,
-        $"Could not determine guest-login readiness for VM '{vmId}': {reason}; guest-login readiness was not confirmed. " +
-        $"Requested wait budget: {RequestedSeconds}s; effective wait budget: {EffectiveSeconds}s. " +
-        $"Last observation: {LastObservation} " +
-        "Inspect guest access configuration and retry after further boot progress; this does not prove the guest will never be ready.",
+        JoinObservations(
+            $"Could not determine guest-login readiness for VM '{vmId}': {reason}; guest-login readiness was not confirmed.",
+            $"Elapsed: {Elapsed.TotalSeconds:F3}s. Requested wait budget: {RequestedSeconds}s; effective wait budget: {EffectiveSeconds}s.",
+            string.IsNullOrWhiteSpace(UnmetStep) ? null : $"Unmet step: {UnmetStep}.",
+            string.IsNullOrWhiteSpace(LastObservation) ? null : $"Last observation: {LastObservation}",
+            UnmetStep == GuestOsDeterminationStep && !string.IsNullOrWhiteSpace(LastOsDetectionObservation)
+                ? $"Last OS detection observation: {LastOsDetectionObservation}" : null,
+            "Inspect guest access configuration and retry after further boot progress; this does not prove the guest will never be ready."),
         artifactScrubbed: true);
 }

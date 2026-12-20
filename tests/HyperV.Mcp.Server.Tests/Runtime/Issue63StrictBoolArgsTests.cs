@@ -101,7 +101,7 @@ public class Issue63StrictBoolArgsTests
             "INVALID_PARAMETER messages must name the offending parameter.");
 
         _hvManager.Verify(
-            m => m.StopVmAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
+            m => m.StopVmAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), 120, It.IsAny<CancellationToken>()),
             Times.Never,
             "manager must not be reached when force fails strict parsing.");
     }
@@ -111,7 +111,7 @@ public class Issue63StrictBoolArgsTests
     [InlineData(false)]
     public async Task VmStop_BooleanForce_RoutesNormally(bool force)
     {
-        _hvManager.Setup(m => m.StopVmAsync(LocalHostId, TestVmGuid, force, It.IsAny<CancellationToken>()))
+        _hvManager.Setup(m => m.StopVmAsync(LocalHostId, TestVmGuid, force, 120, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new VmInfo { VmId = TestVmGuid, Name = "test-vm", State = "Off", HostId = LocalHostId });
 
         var dispatcher = CreateDispatcher();
@@ -128,7 +128,7 @@ public class Issue63StrictBoolArgsTests
         var response = JsonSerializer.Deserialize<McpToolResponse>(json);
         response!.Success.Should().BeTrue();
         _hvManager.Verify(
-            m => m.StopVmAsync(LocalHostId, TestVmGuid, force, It.IsAny<CancellationToken>()),
+            m => m.StopVmAsync(LocalHostId, TestVmGuid, force, 120, It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -141,7 +141,7 @@ public class Issue63StrictBoolArgsTests
         using var doc = JsonDocument.Parse(jsonLiteral);
         var je = doc.RootElement.Clone();
 
-        _hvManager.Setup(m => m.StopVmAsync(LocalHostId, TestVmGuid, expectedForce, It.IsAny<CancellationToken>()))
+        _hvManager.Setup(m => m.StopVmAsync(LocalHostId, TestVmGuid, expectedForce, 120, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new VmInfo { VmId = TestVmGuid, Name = "test-vm", State = "Off", HostId = LocalHostId });
 
         var dispatcher = CreateDispatcher();

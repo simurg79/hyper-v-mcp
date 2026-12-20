@@ -166,6 +166,8 @@ public class Issue332UndeterminableGuestRefusalRealSeamTests
         thrown.Message.Should().Contain("determinable",
             "AC-12: recovery is an action on the target guest, not a change to the request");
 
+        AssertRecoveryGuidance(thrown.Message);
+
         // The REAL mapper, so the caller-facing code is proven rather than assumed (LGR-D30).
         var envelope = new ErrorMapper().MapException(thrown);
         envelope.Success.Should().BeFalse();
@@ -182,6 +184,85 @@ public class Issue332UndeterminableGuestRefusalRealSeamTests
         refusals[0].Should().Contain(vmId, "FR-HINT-6: the Warning must name the target VM");
         refusals[0].Should().Contain("probe: undeterminable",
             "LGR-D35: the marker is the supported discriminator and must state the real outcome");
+    }
+
+    private static void AssertRecoveryGuidance(string message)
+    {
+        message.Should().Contain("not determined").And.Contain("determinable")
+            .And.Contain("no transport was selected").And.Contain("command did not run")
+            .And.Contain("expected shortly after a restart or checkpoint restore")
+            .And.Contain("Retry after further guest startup progress")
+            .And.Contain("vm_wait_ready with credentials and a wait budget");
+    }
+
+    [Theory]
+    [InlineData(3208)]
+    [InlineData(6356)]
+    public async Task StartupIdentityWindow_RefusesFirstCommand_ThenLaterCommandSucceeds(int evidenceOffsetMilliseconds)
+    {
+        const string vmId = "3f2a1b4c-5d6e-7f80-9a1b-2c3d4e5f6071";
+        var restartedAt = DateTimeOffset.Parse("2026-10-01T00:00:00Z");
+        var clock = new FakeTimeProvider(restartedAt);
+        var probe = new Mock<IGuestOsProbe>();
+        probe.Setup(value => value.ProbeAsync(Host, vmId, It.IsAny<CancellationToken>()))
+            .Returns(async (string hostId, string targetVmId, CancellationToken cancellationToken) =>
+            {
+                if (clock.GetUtcNow() - restartedAt < TimeSpan.FromMilliseconds(evidenceOffsetMilliseconds))
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                    return null;
+                }
+                return KvpGuestOsProbe.BuildHint(new Dictionary<string, string>
+                {
+                    ["OSPlatformId"] = "2",
+                    ["OSName"] = "Windows 10 Pro",
+                });
+            });
+        var hints = new GuestRoutingHintStore();
+        var options = new ServerOptions { DefaultHostId = Host };
+        options.Hosts[Host] = WindowsHost();
+        var resolver = new HostResolver(options);
+        var sshFactory = new ReadinessSshExecClientFactory();
+        using var sshStore = new SshSessionStore(sshFactory, resolver, hints, NullLogger<SshSessionStore>.Instance);
+        var sshChannel = new SshGuestChannel(sshStore, NullLogger<SshGuestChannel>.Instance);
+        var host = new Mock<IPowerShellHost>();
+        host.Setup(value => value.InvokeAsync(It.IsAny<string>(),
+                It.IsAny<IDictionary<string, object?>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PowerShellHostResult(true, new object?[] { PsDirectMarker }, string.Empty, 0));
+        using var sessions = new SessionStore(host.Object, NullLogger<SessionStore>.Instance);
+        var windowsChannel = new PowerShellDirectChannel(host.Object, sessions, NullLogger<PowerShellDirectChannel>.Instance);
+        var logs = new RecordingLogger<GuestChannelRouter>();
+        var router = new GuestChannelRouter(windowsChannel, sshChannel, resolver, hints, logs, probe.Object, clock);
+
+        var firstCommand = router.InvokeScriptAsync(Host, vmId, "administrator", "pw", "Get-Thing");
+        clock.Advance(TimeSpan.FromSeconds(2));
+        var refusal = await Assert.ThrowsAsync<GuestRoutingUnavailableException>(
+            () => firstCommand.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        AssertRecoveryGuidance(refusal.Message);
+        refusal.Message.Should().Contain(vmId);
+        new ErrorMapper().MapException(refusal).ErrorCode.Should().Be(ErrorCodes.SessionFailed);
+        host.Invocations.Should().BeEmpty();
+        sshFactory.Connections.Should().BeEmpty();
+        hints.TryGet(Host, vmId, out _).Should().BeFalse();
+        logs.At(LogLevel.Warning).Should().Contain(message =>
+            message.Contains("refusing") && message.Contains(vmId) && message.Contains("probe: timeout"));
+
+        var laterOffset = TimeSpan.FromMilliseconds(Math.Max(evidenceOffsetMilliseconds + 1, 6000));
+        clock.Advance(laterOffset - (clock.GetUtcNow() - restartedAt));
+        var result = await router.InvokeScriptAsync(Host, vmId, "administrator", "pw", "Get-Thing");
+
+        result.Success.Should().BeTrue();
+        result.Output.Should().Contain(PsDirectMarker);
+        hints.TryGet(Host, vmId, out var hint).Should().BeTrue();
+        hint!.GuestOs.Should().Be(GuestOsKind.Windows);
+        host.Invocations.Should().Contain(invocation =>
+            invocation.Arguments[0].ToString()!.Contains("New-PSSession"));
+        var commandArguments = (IDictionary<string, object?>)host.Invocations.Last().Arguments[1];
+        commandArguments["__userScript"].Should().Be("Get-Thing");
+        sshFactory.Connections.Should().BeEmpty();
+        logs.At(LogLevel.Debug).Should().Contain(message =>
+            message.Contains("PowerShell Direct") && message.Contains(vmId));
     }
 
     /// <summary>
@@ -443,6 +524,8 @@ public class Issue332UndeterminableGuestRefusalRealSeamTests
     // One item says Windows, the other is absent ⇒ known-Windows.
     [InlineData("2", null, GuestOsKind.Windows)]
     [InlineData(null, "Windows Server 2022", GuestOsKind.Windows)]
+    [InlineData("2", "Windows 10 Pro", GuestOsKind.Windows)]
+    [InlineData(null, "Windows 10 Pro", GuestOsKind.Windows)]
     // One item says Linux, the other is absent ⇒ known-Linux.
     [InlineData("1", null, GuestOsKind.Linux)]
     [InlineData(null, "Ubuntu 24.04", GuestOsKind.Linux)]

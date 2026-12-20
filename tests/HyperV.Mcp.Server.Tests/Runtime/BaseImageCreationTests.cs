@@ -37,6 +37,8 @@ public class BaseImageCreationTests : IDisposable
     private readonly Mock<IConcurrencyGate> _gate = new();
     private readonly Mock<IPowerShellDirectChannel> _channel = new();
 
+    private readonly Mock<IPowerShellExecutor> _powerShellExecutor = new();
+
     private readonly string _imageDir;
     private readonly string _sourceVhdx;
 
@@ -92,23 +94,23 @@ public class BaseImageCreationTests : IDisposable
             _hostResolver.Object,
             new ErrorMapper(),
             _gate.Object,
-            new Mock<IPowerShellExecutor>().Object,
+            _powerShellExecutor.Object,
             _channel.Object,
             options);
     }
 
-    private void SetupRunningVm(string state = "Running")
+    private void SetupRunningVm(string state = "Running", string vmName = TestVmName)
     {
-        _hvManager.Setup(m => m.ListVmsAsync("local", TestVmName, It.IsAny<CancellationToken>()))
+        _hvManager.Setup(m => m.FindVmsByNameAsync("local", vmName, false, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<VmInfo>
             {
-                new() { VmId = TestVmId, Name = TestVmName, State = state, HostId = "local" }
+                new() { VmId = TestVmId, Name = vmName, State = state, HostId = "local" }
             });
     }
 
     private void SetupVhdxResolution()
     {
-        _hvManager.Setup(m => m.GetPrimaryVhdxPathAsync("local", TestVmName, It.IsAny<CancellationToken>()))
+        _hvManager.Setup(m => m.GetPrimaryVhdxPathAsync("local", TestVmId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(_sourceVhdx);
     }
 
@@ -146,6 +148,150 @@ public class BaseImageCreationTests : IDisposable
 
     private static McpToolResponse? Deserialize(string json) =>
         JsonSerializer.Deserialize<McpToolResponse>(json);
+
+    [Theory]
+    [InlineData(TestVmName)]
+    [InlineData("a[b]")]
+    [InlineData(" padded ")]
+    [InlineData("虚拟机")]
+    public async Task UntaggedSource_UsesLiteralLookup_AndResolvedIdThroughoutExport(string sourceName)
+    {
+        SetupRunningVm(vmName: sourceName);
+        SetupSysprepSucceeds();
+        SetupVmReachesOff();
+        SetupVhdxResolution();
+        _hvManager.Setup(manager => manager.ListVmsAsync(
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<VmInfo>());
+        _checkpointManager.Setup(manager => manager.MergeAllAsync("local", TestVmId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MergeResult(true, 0, null));
+        var arguments = BaseArgs();
+        arguments["vmName"] = sourceName;
+
+        var response = Deserialize(await CreateDispatcher(_imageDir).DispatchAsync("vm_create_base_image", arguments))!;
+
+        response.Success.Should().BeTrue(response.Error);
+        File.ReadAllText(Path.Combine(_imageDir, "win11-base.vhdx")).Should().Be("fake-vhdx-bytes");
+        var data = JsonSerializer.SerializeToElement(response.Data);
+        data.GetProperty("sourceVmName").GetString().Should().Be(sourceName);
+        data.GetProperty("sourceVmId").GetString().Should().Be(TestVmId);
+        _hvManager.Verify(manager => manager.FindVmsByNameAsync(
+            "local", sourceName, false, It.IsAny<CancellationToken>()), Times.Once);
+        _hvManager.Verify(manager => manager.GetVmStatusAsync(
+            "local", TestVmId, It.IsAny<CancellationToken>()), Times.Once);
+        _hvManager.Verify(manager => manager.GetPrimaryVhdxPathAsync(
+            "local", TestVmId, It.IsAny<CancellationToken>()), Times.Once);
+        _hvManager.Verify(manager => manager.ListVmsAsync(
+            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        _hvManager.VerifyNoOtherCalls();
+        _gate.Verify(gate => gate.AcquireVmLockAsync(
+            "local", TestVmId, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()), Times.Once);
+        _checkpointManager.Verify(manager => manager.MergeAllAsync(
+            "local", TestVmId, It.IsAny<CancellationToken>()), Times.Once);
+        _channel.Verify(channel => channel.InvokeScriptAsync(
+            "local", TestVmId, "Administrator", "p@ss-test-only",
+            It.Is<string>(script => !script.Contains("Notes", StringComparison.OrdinalIgnoreCase)),
+            null, It.IsAny<CancellationToken>()), Times.Once);
+        _channel.VerifyNoOtherCalls();
+        _powerShellExecutor.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task MissingSource_ReturnsVmNotFound_WithoutStartingExport()
+    {
+        _hvManager.Setup(manager => manager.FindVmsByNameAsync(
+                "local", TestVmName, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<VmInfo>());
+
+        var response = Deserialize(await CreateDispatcher(_imageDir).DispatchAsync("vm_create_base_image", BaseArgs()))!;
+
+        response.Success.Should().BeFalse();
+        response.ErrorCode.Should().Be(ErrorCodes.VmNotFound);
+        VerifyLookupOnly(TestVmName);
+    }
+
+    [Theory]
+    [InlineData("Base")]
+    [InlineData("base")]
+    public async Task AmbiguousSource_ReturnsActionableInvalidParameter_WithoutChangingEitherVm(string sourceName)
+    {
+        _hvManager.Setup(manager => manager.FindVmsByNameAsync(
+                "local", sourceName, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new VmInfo { VmId = TestVmId, Name = "Base", State = "Running", HostId = "local" },
+                new VmInfo
+                {
+                    VmId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                    Name = "base", State = "Running", HostId = "local",
+                },
+            });
+        var arguments = BaseArgs();
+        arguments["vmName"] = sourceName;
+
+        var response = Deserialize(await CreateDispatcher(_imageDir).DispatchAsync("vm_create_base_image", arguments))!;
+
+        response.Success.Should().BeFalse();
+        response.ErrorCode.Should().Be(ErrorCodes.InvalidParameter);
+        response.Error.Should().Contain("ambiguous").And.Contain("2").And.Contain("vmName");
+        response.Error.Should().ContainEquivalentOf("rename or remove").And.Contain("duplicates");
+        VerifyLookupOnly(sourceName);
+    }
+
+    [Fact]
+    public async Task SourceLookupFailure_ReturnsCommandFailedEnvelope()
+    {
+        _hvManager.Setup(manager => manager.FindVmsByNameAsync(
+                "local", TestVmName, false, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new VmLookupFailedException(5, "Access is denied"));
+
+        var response = Deserialize(await CreateDispatcher(_imageDir).DispatchAsync("vm_create_base_image", BaseArgs()))!;
+
+        response.Success.Should().BeFalse();
+        response.ErrorCode.Should().Be(ErrorCodes.CommandFailed);
+        response.Error.Should().Be(VmLookupFailedException.SafeMessage);
+        var data = JsonSerializer.SerializeToElement(response.Data);
+        data.GetProperty("exitCode").GetInt32().Should().Be(5);
+        data.GetProperty("stderr").GetString().Should().Be("Access is denied");
+        VerifyLookupOnly(TestVmName);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" \t ")]
+    public async Task BlankSource_ReturnsInvalidParameter_BeforeLookup(string? sourceName)
+    {
+        var arguments = BaseArgs();
+        if (sourceName is null)
+            arguments.Remove("vmName");
+        else
+            arguments["vmName"] = sourceName;
+
+        var response = Deserialize(await CreateDispatcher(_imageDir).DispatchAsync("vm_create_base_image", arguments))!;
+
+        response.Success.Should().BeFalse();
+        response.ErrorCode.Should().Be(ErrorCodes.InvalidParameter);
+        response.Error.Should().Contain("vmName");
+        _hvManager.VerifyNoOtherCalls();
+        _gate.VerifyNoOtherCalls();
+    }
+
+    private void VerifyLookupOnly(string sourceName)
+    {
+        _hvManager.Verify(manager => manager.FindVmsByNameAsync(
+            "local", sourceName, false, It.IsAny<CancellationToken>()), Times.Once);
+        _hvManager.VerifyNoOtherCalls();
+        _gate.Verify(gate => gate.AcquireVmLockAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()), Times.Never);
+        _checkpointManager.VerifyNoOtherCalls();
+        _channel.VerifyNoOtherCalls();
+        _commandExecutor.VerifyNoOtherCalls();
+        _fileTransfer.VerifyNoOtherCalls();
+        _powerShellExecutor.VerifyNoOtherCalls();
+        Directory.GetFiles(_imageDir).Should().Equal(_sourceVhdx);
+        File.ReadAllText(_sourceVhdx).Should().Be("fake-vhdx-bytes");
+    }
 
     // ── Success path ───────────────────────────────────────────────────
 

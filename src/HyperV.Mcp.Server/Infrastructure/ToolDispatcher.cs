@@ -843,6 +843,8 @@ $result | ConvertTo-Json
         return McpToolResponse.Ok(vmInfo);
     }
 
+    private const int StopTimeoutMaxSeconds = 3600;
+
     /// <summary>
     /// Handler for vm_stop: stops a running VM (graceful or forced).
     /// fix: Acquires global slot + per-host lock + per-VM lock for lifecycle operations.
@@ -857,6 +859,7 @@ $result | ConvertTo-Json
         // (e.g. "yse", 1.5, arbitrary object) is rejected with INVALID_PARAMETER
         // instead of being silently coerced to false.
         var force = GetStrictBoolArg(args, "force", false);
+        var timeoutSeconds = GetStopTimeoutSeconds(args);
 
         var queueTimeout = TimeSpan.FromSeconds(_options.QueueTimeoutSeconds);
         var vmLockTimeout = TimeSpan.FromSeconds(_options.VmLockTimeoutSeconds);
@@ -864,8 +867,37 @@ $result | ConvertTo-Json
         using var hostLock = await _concurrencyGate.AcquireHostLockAsync(hostId, queueTimeout, ct);
         using var vmLock = await _concurrencyGate.AcquireVmLockAsync(hostId, vmId, vmLockTimeout, ct);
 
-        var vmInfo = await _hyperVManager.StopVmAsync(hostId, vmId, force, ct);
+        var vmInfo = await _hyperVManager.StopVmAsync(hostId, vmId, force, timeoutSeconds, ct);
         return McpToolResponse.Ok(vmInfo);
+    }
+
+    // FR-10: reject 600.0 and 6e2 even though their values are whole numbers.
+    private static int GetStopTimeoutSeconds(Dictionary<string, object?> args)
+    {
+        if (!args.TryGetValue("timeoutSeconds", out var value) || value is null
+            || value is JsonElement { ValueKind: JsonValueKind.Null })
+        {
+            return 120;
+        }
+
+        int? parsed = value switch
+        {
+            int intValue => intValue,
+            long longValue when longValue is >= int.MinValue and <= int.MaxValue => (int)longValue,
+            string text when int.TryParse(text, out var textValue) => textValue,
+            JsonElement { ValueKind: JsonValueKind.Number } element
+                when element.GetRawText().IndexOfAny(new[] { '.', 'e', 'E' }) < 0
+                    && element.TryGetInt32(out var elementValue) => elementValue,
+            _ => null,
+        };
+
+        if (parsed is not { } timeoutSeconds || timeoutSeconds < 1 || timeoutSeconds > StopTimeoutMaxSeconds)
+        {
+            throw new ArgumentException(
+                $"Parameter 'timeoutSeconds' must be an integer between 1 and {StopTimeoutMaxSeconds} seconds.",
+                "timeoutSeconds");
+        }
+        return timeoutSeconds;
     }
 
     /// <summary>
@@ -1540,7 +1572,6 @@ $result | ConvertTo-Json
         Dictionary<string, object?> args, CancellationToken ct)
     {
         var vmName = GetRequiredStringArg(args, "vmName");
-        InputValidation.ValidateVmName(vmName);
         var imageName = GetRequiredStringArg(args, "imageName");
         // Disallow path separators / traversal in image name — final file is
         // <imageName>.vhdx under ImageDirectory.
@@ -1569,12 +1600,18 @@ $result | ConvertTo-Json
         using var globalSlot = await _concurrencyGate.AcquireGlobalSlotAsync(queueTimeout, ct).ConfigureAwait(false);
         using var hostLock = await _concurrencyGate.AcquireHostLockAsync(hostId, queueTimeout, ct).ConfigureAwait(false);
 
-        var allVms = await _hyperVManager.ListVmsAsync(hostId, vmName, ct).ConfigureAwait(false);
-        var vm = allVms.FirstOrDefault(v => string.Equals(v.Name, vmName, StringComparison.OrdinalIgnoreCase));
-        if (vm is null)
+        var matches = await _hyperVManager.FindVmsByNameAsync(hostId, vmName, caseSensitive: false, ct: ct).ConfigureAwait(false);
+        if (matches.Count == 0)
         {
             throw new VmNotFoundException(hostId, vmName);
         }
+        if (matches.Count > 1)
+        {
+            throw new ArgumentException(
+                $"VM name '{vmName}' is ambiguous: {matches.Count} VMs match. Rename or remove the duplicates and try again.",
+                nameof(vmName));
+        }
+        var vm = matches[0];
 
         using var vmLock = await _concurrencyGate.AcquireVmLockAsync(hostId, vm.VmId, vmLockTimeout, ct).ConfigureAwait(false);
 
@@ -1687,7 +1724,7 @@ if ($p.ExitCode -ne 0) {
         string sourceVhdx;
         try
         {
-            sourceVhdx = await _hyperVManager.GetPrimaryVhdxPathAsync(hostId, vmName, ct).ConfigureAwait(false);
+            sourceVhdx = await _hyperVManager.GetPrimaryVhdxPathAsync(hostId, vm.VmId, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)

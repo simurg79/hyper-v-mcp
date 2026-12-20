@@ -262,7 +262,7 @@ try {{
         return
     }}
     $hiveLoaded = $true
-    $imageState = (Get-ItemProperty -Path ""HKLM:\$hiveKey\Microsoft\Windows NT\CurrentVersion\Setup\State"" -Name 'ImageState' -ErrorAction Stop).ImageState
+    $imageState = (Get-ItemProperty -Path ""HKLM:\$hiveKey\Microsoft\Windows\CurrentVersion\Setup\State"" -Name 'ImageState' -ErrorAction Stop).ImageState
     if ($imageState -eq 'IMAGE_STATE_GENERALIZE_RESEAL_TO_OOBE') {{
         $verdict = '{GeneralizedToken}'
     }} else {{

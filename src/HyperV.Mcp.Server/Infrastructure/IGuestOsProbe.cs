@@ -24,6 +24,15 @@ public interface IGuestOsProbe
     /// </remarks>
     Task<GuestRoutingHint?> ProbeAsync(string hostId, string vmId, CancellationToken ct);
 
+    async Task<GuestOsProbeOutcome> ProbeOutcomeAsync(
+        string hostId, string vmId, int timeoutSeconds, CancellationToken ct)
+    {
+        var hint = await ProbeAsync(hostId, vmId, ct).ConfigureAwait(false);
+        return hint is null
+            ? new GuestOsProbeOutcome(GuestOsProbeOutcomeKind.Pending)
+            : new GuestOsProbeOutcome(GuestOsProbeOutcomeKind.Determined, hint);
+    }
+
     /// <summary>
     /// An SSH endpoint established for this <paramref name="vmId"/> alone, or <c>null</c>.
     /// </summary>

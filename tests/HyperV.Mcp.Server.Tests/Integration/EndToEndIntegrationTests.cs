@@ -177,7 +177,7 @@ public class EndToEndIntegrationTests : IDisposable
         };
 
         _mockHyperVManager
-            .Setup(m => m.StopVmAsync("local", VmGuid1, true, It.IsAny<CancellationToken>()))
+            .Setup(m => m.StopVmAsync("local", VmGuid1, true, 120, It.IsAny<CancellationToken>()))
             .ReturnsAsync(stoppedVm);
 
         var result = await _dispatcher.DispatchAsync("vm_stop",
@@ -192,7 +192,7 @@ public class EndToEndIntegrationTests : IDisposable
         doc.RootElement.GetProperty("data").GetProperty("state").GetString().Should().Be("Off");
 
         _mockHyperVManager.Verify(
-            m => m.StopVmAsync("local", VmGuid1, true, It.IsAny<CancellationToken>()),
+            m => m.StopVmAsync("local", VmGuid1, true, 120, It.IsAny<CancellationToken>()),
             Times.Once,
             "Should have called StopVmAsync with force=true");
     }

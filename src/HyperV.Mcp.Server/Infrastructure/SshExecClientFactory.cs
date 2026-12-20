@@ -292,6 +292,13 @@ public sealed class SshExecClientFactory : ISshExecClientFactory
 
         private async Task<SshCommandResult> ExecuteCoreAsync(string commandText, CancellationToken ct)
         {
+            var result = await ExecuteReadinessCommandAsync(commandText, ct).ConfigureAwait(false);
+            return new SshCommandResult(result.Stdout, result.Stderr, result.ExitStatus ?? 0);
+        }
+
+        public async Task<ReadinessCommandResult> ExecuteReadinessCommandAsync(
+            string commandText, CancellationToken ct = default)
+        {
             using var command = _client.CreateCommand(commandText, Encoding.UTF8);
 
             // LGS-SSH-D5: use the async BeginExecute/EndExecute pair so a timeout/cancellation
@@ -323,9 +330,7 @@ public sealed class SshExecClientFactory : ISshExecClientFactory
             command.EndExecute(asyncResult);
             var stderr = command.Error ?? string.Empty;
             var stdout = command.Result ?? string.Empty;
-            // SSH.NET exposes ExitStatus as int? (null when the remote sent no exit-status
-            // message). Treat a missing status as success (0) — stdout/stderr still flow.
-            return new SshCommandResult(stdout, stderr, command.ExitStatus ?? 0);
+            return new ReadinessCommandResult(stdout, stderr, command.ExitStatus);
         }
 
         public void Dispose()

@@ -10,7 +10,9 @@ public enum ReadinessVerdictKind
     Terminal
 }
 
-public sealed record ReadinessVerdict(ReadinessVerdictKind Kind, string Observation, bool CredentialRejected = false)
+// Fault carries an unredacted message: never log, format, or interpolate a verdict (WR-D33).
+public sealed record ReadinessVerdict(
+    ReadinessVerdictKind Kind, string Observation, bool CredentialRejected = false, Exception? Fault = null)
 {
     public const string Sentinel = "HVMCP_READY";
 
@@ -33,7 +35,8 @@ public sealed record ReadinessVerdict(ReadinessVerdictKind Kind, string Observat
                 || TokenMatcher.ContainsToken(evidence, "PSRemotingDataStructureException");
             return temporary
                 ? new(ReadinessVerdictKind.Obstacle, "Guest access is unavailable; boot progress or transport may be responsible.")
-                : new(ReadinessVerdictKind.Terminal, "Observation failed; the cause is unknown. Check guest access configuration.");
+                : new(ReadinessVerdictKind.Terminal, "Observation failed; the cause is unknown. Check guest access configuration.",
+                    Fault: fault);
         }
 
         if (!completed || hasErrors)

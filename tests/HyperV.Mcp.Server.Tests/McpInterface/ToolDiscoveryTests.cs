@@ -177,6 +177,45 @@ public class ToolDiscoveryTests
         }
     }
 
+    [Theory]
+    [InlineData("vm_run_command", "VmRunCommand")]
+    [InlineData("vm_run_script", "VmRunScript")]
+    public void GuestCommandDescriptions_ExplainTheRefusalWindowAndRecovery(string toolName, string methodName)
+    {
+        var catalogDescription = ToolCatalog.AllTools.Single(tool => tool.Name == toolName).Description;
+        var method = typeof(HyperV.Mcp.Server.Tools.VmTools).GetMethod(methodName)!;
+        var attribute = (System.ComponentModel.DescriptionAttribute)Attribute.GetCustomAttribute(
+            method, typeof(System.ComponentModel.DescriptionAttribute))!;
+
+        attribute.Description.Should().Be(catalogDescription);
+        foreach (var description in new[] { catalogDescription, attribute.Description })
+        {
+            description.Should().Contain("restart or checkpoint restore")
+                .And.Contain("no known classification or affirmative guest OS evidence")
+                .And.Contain("SESSION_FAILED").And.Contain("no transport was selected")
+                .And.Contain("command did not run").And.Contain("Retry after further guest startup progress")
+                .And.Contain("vm_wait_ready with credentials and a wait budget")
+                .And.Contain("+3208 ms").And.Contain("+6356 ms").And.Contain("two trials on one host")
+                .And.Contain("observations, not bounds or guarantees").And.Contain("window can be longer")
+                .And.Contain("neither fixed delay guarantees recovery");
+        }
+    }
+
+    [Fact]
+    public void WaitReadyDescription_ExplainsPendingIdentityWithoutGuessingTransport()
+    {
+        ToolCatalog.WaitReadyDescription.Should().Contain("remains pending within that same budget")
+            .And.Contain("no transport, authentication or guest operation is attempted until identity is known")
+            .And.Contain("READINESS_NOT_REACHED names the condition actually blocking progress")
+            .And.Contain("elapsed seconds and requested/effective budgets")
+            .And.Contain("guest OS determination when identity discovery is blocking progress")
+            .And.Contain("including the wait before retrying it")
+            .And.Contain("If heartbeat or VM state is blocking progress instead, it names that condition")
+            .And.Contain("even if guest OS identity remains unknown")
+            .And.Contain("retry after further guest startup progress")
+            .And.Contain("Identity discovery alone is not readiness");
+    }
+
     /// <summary>
     /// Tool names must be unique across the catalog.
     /// See internal documentation — Assumption #2.

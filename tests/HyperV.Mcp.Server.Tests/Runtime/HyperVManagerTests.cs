@@ -12,8 +12,7 @@ namespace HyperV.Mcp.Server.Tests.Runtime;
 
 /// <summary>Mocked IPowerShellExecutor tests cover script composition, JSON/state parsing, typed errors and Phase 1 local-only behavior
 /// without Hyper-V.</summary>
-// OS-install allowDump verification shares the ScriptDumpDiagnostic collection to serialize dump-aware tests as defense in depth, although
-// its executor mock does not mutate environment variables or temp directories.
+// Serialize environment overrides and dump-aware tests to prevent process-wide interference.
 [Collection("ScriptDumpDiagnostic")]
 public class HyperVManagerTests
 {
@@ -449,6 +448,8 @@ public class HyperVManagerTests
     [Fact]
     public async Task CreateVmAsync_UsesHostProfileBaseVhdxPath()
     {
+        using var clearedBaseVhdx = new ClearedEnvironmentVariable("HYPERV_MCP_BASE_VHDX");
+
         _mockExecutor
             .Setup(x => x.ExecuteAsync(
                 It.Is<string>(s => s.Contains(@"C:\Base\base.vhdx")),
@@ -487,6 +488,8 @@ public class HyperVManagerTests
     [Fact]
     public async Task CreateVmAsync_NoBaseVhdxPath_ThrowsInvalidOperationException()
     {
+        using var clearedBaseVhdx = new ClearedEnvironmentVariable("HYPERV_MCP_BASE_VHDX");
+
         var options = new ServerOptions
         {
             DefaultHostId = LocalHostId,

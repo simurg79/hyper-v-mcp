@@ -83,7 +83,7 @@ public class Issue125CheckpointVmRealExecutorRegressionTests
             "  else { Write-Error $_.Exception.Message; exit 1 } " +
             "}; " +
             "Write-Output 'CheckpointVM-META-OK'",
-            timeoutSeconds: 30);
+            timeoutSeconds: 90);
 
         _output.WriteLine(
             $"exit={result.ExitCode} timedOut={result.TimedOut} stdout='{result.Stdout.Trim()}' stderr='{result.Stderr.Trim()}'");

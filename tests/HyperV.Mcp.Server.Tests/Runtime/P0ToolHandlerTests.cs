@@ -174,7 +174,7 @@ public class P0ToolHandlerTests
     public async Task VmStop_With_Force_True_Passes_Force_Flag()
     {
         var expected = new VmInfo { VmId = TestVmGuid, Name = "test-vm", State = "Off", HostId = "local" };
-        _hvManager.Setup(m => m.StopVmAsync("local", TestVmGuid, true, It.IsAny<CancellationToken>()))
+        _hvManager.Setup(m => m.StopVmAsync("local", TestVmGuid, true, 120, It.IsAny<CancellationToken>()))
             .ReturnsAsync(expected);
 
         var dispatcher = CreateDispatcher();
@@ -190,7 +190,7 @@ public class P0ToolHandlerTests
         var response = JsonSerializer.Deserialize<McpToolResponse>(resultJson);
         response!.Success.Should().BeTrue();
 
-        _hvManager.Verify(m => m.StopVmAsync("local", TestVmGuid, true, It.IsAny<CancellationToken>()), Times.Once,
+        _hvManager.Verify(m => m.StopVmAsync("local", TestVmGuid, true, 120, It.IsAny<CancellationToken>()), Times.Once,
             "vm_stop with force=true must pass force flag to StopVmAsync");
     }
 
@@ -201,7 +201,7 @@ public class P0ToolHandlerTests
     public async Task VmStop_Default_Force_Is_False()
     {
         var expected = new VmInfo { VmId = TestVmGuid, Name = "test-vm", State = "Off", HostId = "local" };
-        _hvManager.Setup(m => m.StopVmAsync("local", TestVmGuid, false, It.IsAny<CancellationToken>()))
+        _hvManager.Setup(m => m.StopVmAsync("local", TestVmGuid, false, 120, It.IsAny<CancellationToken>()))
             .ReturnsAsync(expected);
 
         var dispatcher = CreateDispatcher();
@@ -217,7 +217,7 @@ public class P0ToolHandlerTests
         var response = JsonSerializer.Deserialize<McpToolResponse>(resultJson);
         response!.Success.Should().BeTrue();
 
-        _hvManager.Verify(m => m.StopVmAsync("local", TestVmGuid, false, It.IsAny<CancellationToken>()), Times.Once,
+        _hvManager.Verify(m => m.StopVmAsync("local", TestVmGuid, false, 120, It.IsAny<CancellationToken>()), Times.Once,
             "vm_stop must default force to false when not provided");
     }
 
